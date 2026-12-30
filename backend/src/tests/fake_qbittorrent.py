@@ -1,0 +1,304 @@
+"""A stateful qBittorrent behind the ``qbittorrentapi.Client`` calls the adapter
+makes, for tests that need the real adapter.
+
+It answers as qBittorrent 4.6.7, 5.1.4 and 5.3.2 did when measured
+(2026-12-30). ``test_qbittorrent_contract.py`` runs one set of tests against
+this fake and, through ``scripts/qbittorrent/check.sh``, against the real ones,
+so the fake cannot drift from them unseen. What tests must know:
+
+* an add by URL is accepted whatever the URL gives (a 404, a torrent it holds);
+* renaming onto a file on disk overwrites it before 5.2, and does nothing after;
+* moving into a folder that has a file of the same name leaves the torrent's
+  own file behind and points the torrent at the other one;
+* before 5.2 a delete takes whatever has the files' names ``DELETE_LAG``
+  seconds later; a rename lands on disk ``RENAME_LAG`` seconds later, from 5.2
+  on after the torrent lists the new name. ``settle`` lands all of it;
+* from 5.2 on a delete within ``RENAME_COOLS`` of a rename leaves that file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from qbittorrentapi.exceptions import Conflict409Error, NotFound404Error
+
+PIECE = 16384
+VERSIONS = ("4.6.7", "5.1.4", "5.3.2")
+MAGNET = "magnet:?xt=urn:btih:"
+DELETE_LAG = 0.3
+RENAME_LAG = 0.02
+RENAME_COOLS = 1.5
+
+Files = list[tuple[str, bytes]]
+
+
+def _encode(value) -> bytes:
+    if isinstance(value, int):
+        return b"i%de" % value
+    if isinstance(value, str):
+        value = value.encode()
+    if isinstance(value, bytes):
+        return b"%d:%s" % (len(value), value)
+    if isinstance(value, list):
+        return b"l" + b"".join(map(_encode, value)) + b"e"
+    return b"d" + b"".join(_encode(k) + _encode(value[k]) for k in sorted(value)) + b"e"
+
+
+def make_torrent(files: Files, root: str | None = None) -> tuple[bytes, str]:
+    """``(.torrent bytes, info-hash)`` of one file, or of a folder ``root`` of
+    files, each but the last padded to a whole piece as qBittorrent makes them."""
+    blob, entries = b"", []
+    for number, (path, data) in enumerate(files, 1):
+        entries.append({"length": len(data), "path": path.split("/")})
+        blob += data
+        padding = -len(blob) % PIECE
+        if root and padding and number < len(files):
+            entries.append({"length": padding, "path": [".pad", str(padding)], "attr": "p"})
+            blob += bytes(padding)
+    info: dict = {
+        "name": root or files[0][0],
+        "piece length": PIECE,
+        "pieces": b"".join(hashlib.sha1(blob[i:i + PIECE]).digest() for i in range(0, len(blob), PIECE)),
+    }
+    if root:
+        info["files"] = entries
+    else:
+        info["length"] = len(blob)
+    return _encode({"info": info}), hashlib.sha1(_encode(info)).hexdigest()
+
+
+def _clean(folder: str) -> str:
+    return "/" + "/".join(part for part in folder.split("/") if part)
+
+
+@dataclass
+class _Torrent:
+    hash: str
+    data: bytes | None
+    folder: str
+    names: list[str]
+    sizes: list[int]
+    category: str = ""
+    progress: float = 1.0
+    moving_to: str | None = None
+    renamed: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class _Served:
+    hash: str
+    data: bytes
+    root: str | None
+    files: list[tuple[str, int]]
+
+
+@dataclass
+class FakeClient:
+    version: str = "5.1.4"
+    slow_moves: bool = False
+    """A move stays ``moving`` until ``finish_moves``."""
+    disk: dict[str, str] = field(default_factory=dict)
+    """Path on disk -> whose content it is (an info-hash, or a word for a
+    file qBittorrent does not know)."""
+    torrents: dict[str, _Torrent] = field(default_factory=dict)
+    served: dict[str, _Served] = field(default_factory=dict)
+    calls: list[tuple] = field(default_factory=list)
+    refused_folders: tuple[str, ...] = ("/proc",)
+    _late: list[tuple[float, Callable[[], None]]] = field(default_factory=list)
+
+    @property
+    def _new(self) -> bool:
+        return tuple(map(int, self.version.split("."))) >= (5, 2)
+
+    # What a test sets up
+
+    def serve(self, url: str, files: Files, root: str | None = None) -> str:
+        """``url`` gives this torrent from now on; its info-hash."""
+        data, info_hash = make_torrent(files, root)
+        self.served[url] = _Served(info_hash, data, root, [(name, len(content)) for name, content in files])
+        return info_hash
+
+    def hold(self, url: str, folder: str, *, progress: float = 1.0, category: str = "Bangumi",
+             content_layout: str = "NoSubfolder") -> str:
+        """The torrent ``url`` gives is held, its files on disk in ``folder``."""
+        self._call()
+        served, folder = self.served[url], _clean(folder)
+        prefix = f"{served.root}/" if served.root and content_layout != "NoSubfolder" else ""
+        names = [prefix + name for name, _ in served.files]
+        self.torrents[served.hash] = _Torrent(
+            served.hash, served.data, folder, names, [size for _, size in served.files], category, progress)
+        self.disk.update((f"{folder}/{name}", served.hash) for name in names)
+        return served.hash
+
+    def settle(self) -> None:
+        """Every delete and rename answered so far is on disk."""
+        late, self._late = self._late, []
+        for _, land in late:
+            land()
+
+    def _call(self) -> None:
+        """A call came in: what is due by now landed before it."""
+        now, late = time.monotonic(), self._late
+        self._late = [entry for entry in late if entry[0] > now]
+        for due, land in late:
+            if due <= now:
+                land()
+
+    def finish_moves(self) -> None:
+        for torrent in self.torrents.values():
+            if torrent.moving_to is not None:
+                self._land(torrent, torrent.moving_to)
+                torrent.moving_to = None
+
+    def _land(self, torrent: _Torrent, folder: str) -> None:
+        for name in torrent.names:
+            source, target = f"{torrent.folder}/{name}", f"{folder}/{name}"
+            if target in self.disk:
+                torrent.progress = 0.0 if self._new else 1.0
+            elif source in self.disk:
+                self.disk[target] = self.disk.pop(source)
+        torrent.folder = folder
+
+    # What the adapter calls
+
+    def auth_log_in(self) -> None:
+        return None
+
+    def app_version(self) -> str:
+        return f"v{self.version}"
+
+    def app_get_directory_content(self, directory_path: str, mode: str = "all") -> list[str] | None:
+        self._call()
+        if self.version.startswith("4."):
+            return None
+        inside = [path for path in self.disk if path.startswith(f"{_clean(directory_path)}/")]
+        if not inside:
+            raise NotFound404Error("Directory does not exist")
+        depth = _clean(directory_path).count("/") + 1
+        found = {"/".join(path.split("/")[:depth + 1]) for path in inside}
+        return sorted(path for path in found if mode == "all" or path in self.disk)
+
+    def torrents_add(self, urls: list[str], save_path: str, category: str = "",
+                     content_layout: str = "Original", **_options):
+        self._call()
+        self.calls.append(("add", tuple(urls), save_path))
+        added, pending, refused = [], 0, 0
+        for url in urls:
+            served = self.served.get(url)
+            info_hash = served.hash if served else url.removeprefix(MAGNET).lower()
+            held = info_hash in self.torrents
+            if url.startswith("http"):
+                pending += 1
+                if served is None or held:
+                    continue
+            elif held or not url.startswith(MAGNET):
+                refused += 1
+                continue
+            else:
+                added.append(info_hash)
+            if served is not None:
+                self.hold(url, save_path, category=category, content_layout=content_layout)
+            else:
+                self.torrents[info_hash] = _Torrent(info_hash, None, _clean(save_path), [], [], category, 0.0)
+        if not self._new:
+            return "Ok." if added or pending else "Fails."
+        if refused and not added and not pending:
+            raise Conflict409Error("Conflict")
+        return {"added_torrent_ids": added, "success_count": len(added), "pending_count": pending,
+                "failure_count": refused}
+
+    def torrents_info(self, status_filter: str | None = None, category: str | None = None,
+                      torrent_hashes: list[str] | None = None, **_options) -> list[dict]:
+        self._call()
+        wanted = None if torrent_hashes is None else {h.lower() for h in torrent_hashes}
+        return [
+            {"hash": t.hash, "name": t.names[0] if t.names else t.hash, "save_path": t.folder,
+             "progress": t.progress, "size": sum(t.sizes), "category": t.category,
+             "state": "moving" if t.moving_to else "stalledUP" if t.progress >= 1 else "stalledDL"}
+            for t in self.torrents.values()
+            if (wanted is None or t.hash in wanted)
+            and (status_filter != "completed" or t.progress >= 1)
+            and (category is None or t.category == category)
+        ]
+
+    def _held(self, info_hash: str) -> _Torrent:
+        torrent = self.torrents.get(info_hash.lower())
+        if torrent is None:
+            raise NotFound404Error(f"Torrent hash(es): {info_hash}")
+        return torrent
+
+    def torrents_files(self, torrent_hash: str) -> list[dict]:
+        self._call()
+        torrent = self._held(torrent_hash)
+        return [{"index": i, "name": name, "size": size, "progress": torrent.progress}
+                for i, (name, size) in enumerate(zip(torrent.names, torrent.sizes))]
+
+    def torrents_export(self, torrent_hash: str) -> bytes:
+        data = self._held(torrent_hash).data
+        if data is None:
+            raise Conflict409Error("Unable to export torrent file. Error: Missing metadata")
+        return data
+
+    def torrents_rename_file(self, torrent_hash: str, old_path: str, new_path: str) -> None:
+        self._call()
+        self.calls.append(("rename", torrent_hash, old_path, new_path))
+        torrent = self._held(torrent_hash)
+        if old_path not in torrent.names:
+            raise Conflict409Error(f"No such file: '{old_path}'.")
+        if new_path in torrent.names:
+            raise Conflict409Error(f"The file already exists: '{new_path}'.")
+        source, target = f"{torrent.folder}/{old_path}", f"{torrent.folder}/{new_path}"
+        if target in self.disk and self._new:
+            return
+
+        def name() -> None:
+            torrent.names[torrent.names.index(old_path)] = new_path
+
+        def land() -> None:
+            if source in self.disk:
+                self.disk[target] = self.disk.pop(source)
+            if not self._new:
+                name()
+
+        if self._new:
+            name()
+            torrent.renamed[new_path] = time.monotonic()
+        self._late.append((time.monotonic() + RENAME_LAG, land))
+
+    def torrents_set_location(self, location: str, torrent_hashes: list[str]) -> None:
+        self._call()
+        self.calls.append(("move", tuple(torrent_hashes), location))
+        folder = _clean(location)
+        if folder.startswith(self.refused_folders):
+            raise Conflict409Error("Cannot make save path")
+        for info_hash in torrent_hashes:
+            torrent = self.torrents.get(info_hash.lower())
+            if torrent is None or torrent.folder == folder:
+                continue
+            if self.slow_moves:
+                torrent.moving_to = folder
+            else:
+                self._land(torrent, folder)
+
+    def torrents_delete(self, delete_files: bool, torrent_hashes: list[str]) -> None:
+        self._call()
+        self.calls.append(("delete", tuple(torrent_hashes), delete_files))
+        for info_hash in torrent_hashes:
+            torrent = self.torrents.pop(info_hash.lower(), None)
+            if torrent is None or not delete_files:
+                continue
+            warm = time.monotonic() - RENAME_COOLS
+            paths = [f"{torrent.folder}/{name}" for name in torrent.names
+                     if torrent.renamed.get(name, float("-inf")) < warm]
+
+            def land(paths: list[str] = paths) -> None:
+                for path in paths:
+                    self.disk.pop(path, None)
+
+            if self._new:
+                land()
+            else:
+                self._late.append((time.monotonic() + DELETE_LAG, land))

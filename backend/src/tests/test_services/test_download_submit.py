@@ -52,7 +52,6 @@ async def test_submit_records_nothing_and_mark_records_accepted(async_session, a
     downloader.add_torrents.assert_awaited_once_with(
         urls=["https://example.com/hash1.torrent", "https://example.com/hash2.torrent"],
         save_path="/mnt/Show/Season 2",
-        torrent_files=None,
     )
     assert result.ok is accepted
     assert result.save_path == "/mnt/Show/Season 2"

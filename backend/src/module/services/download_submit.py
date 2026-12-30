@@ -77,11 +77,7 @@ async def submit(
         raise RuntimeError("submit() runs in downloader_lane(); take it before mutation()")
     async with downloader_lane(), outside_queue(session):
         held = await _held_before_submit(paths, hashes) if rollback else None
-        ok = await paths.add_torrents(
-            urls=urls,
-            save_path=save_path,
-            torrent_files=None,
-        )
+        ok = await paths.add_torrents(urls=urls, save_path=save_path)
     if not ok:
         return SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
     return SubmitResult(

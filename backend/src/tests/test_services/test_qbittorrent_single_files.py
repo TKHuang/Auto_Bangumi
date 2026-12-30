@@ -4,6 +4,7 @@ its file, never for "trash", and cannot stage a second copy."""
 from unittest.mock import MagicMock, patch
 
 import pytest
+from qbittorrentapi.exceptions import NotFound404Error
 
 from module.conf import settings
 from module.domain.value_objects import TrackedTorrent
@@ -35,11 +36,22 @@ def qb(torrents: dict[str, tuple[str, list[tuple[str, int]]]]):
         return [{"hash": h, "save_path": torrents[h][0], "progress": 1.0} for h in wanted if h in torrents]
 
     client.torrents_info = MagicMock(side_effect=info)
-    client.torrents_files = MagicMock(
-        side_effect=lambda torrent_hash: [{"name": n, "size": s} for n, s in torrents[torrent_hash][1]]
+
+    def rename(torrent_hash, old_path, new_path):
+        folder, files = torrents[torrent_hash]
+        torrents[torrent_hash] = (folder, [(new_path if n == old_path else n, s) for n, s in files])
+
+    def files_of(torrent_hash):
+        if torrent_hash not in torrents:
+            raise NotFound404Error(torrent_hash)
+        return [{"name": n, "size": s} for n, s in torrents[torrent_hash][1]]
+
+    client.app_get_directory_content = MagicMock(return_value=None)
+    client.torrents_files = MagicMock(side_effect=files_of)
+    client.torrents_delete = MagicMock(
+        side_effect=lambda delete_files, torrent_hashes: [torrents.pop(h) for h in torrent_hashes]
     )
-    client.torrents_delete = MagicMock()
-    client.torrents_rename_file = MagicMock()
+    client.torrents_rename_file = MagicMock(side_effect=rename)
     with patch("module.services.downloader.qbittorrent.Client", return_value=client):
         downloader = QBittorrentDownloader("http://qb", "u", "p", False)
     return downloader, client
@@ -163,7 +175,14 @@ def stateful_qb(state: dict[str, dict]):
         next(f for f in files if f["name"] == old_path)["name"] = new_path
 
     client.torrents_info = MagicMock(side_effect=info)
-    client.torrents_files = MagicMock(side_effect=lambda torrent_hash: [dict(f) for f in state[torrent_hash]["files"]])
+
+    def files_of(torrent_hash):
+        if torrent_hash not in state:
+            raise NotFound404Error(torrent_hash)
+        return [dict(f) for f in state[torrent_hash]["files"]]
+
+    client.app_get_directory_content = MagicMock(return_value=None)
+    client.torrents_files = MagicMock(side_effect=files_of)
     client.torrents_delete = MagicMock(
         side_effect=lambda delete_files, torrent_hashes: [state.pop(h) for h in torrent_hashes]
     )
@@ -206,7 +225,7 @@ async def test_an_upgrade_on_qbittorrent_leaves_the_new_release_renamed(db_sessi
                  downloaded=True, rename_status=RenameStatus.DONE, renamed_at=datetime(2026, 1, 1),
                  created_at=datetime(2026, 1, 1))
     v2 = Torrent(bangumi_id=bangumi.id, name=v2_name, hash=v2_hash, url=f"magnet:?xt=urn:btih:{v2_hash}",
-                 downloaded=True, created_at=datetime(2026, 1, 2))
+                 downloaded=True, pikpak_cloud_path=SEASON, created_at=datetime(2026, 1, 2))
     s.add_all([v1, v2])
     await s.flush()
     repo = EpisodeVersionRepository(s)

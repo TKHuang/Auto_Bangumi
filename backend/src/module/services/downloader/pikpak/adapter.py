@@ -50,7 +50,6 @@ class PikPakDownloader:
     (#1).
     """
 
-    supports_torrent_files: bool = False
 
     def __init__(self, username: str, password: str):
         self._session = PikPakSession(username, password)

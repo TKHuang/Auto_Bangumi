@@ -64,6 +64,31 @@ class TorrentInfo:
 
 
 @dataclass(frozen=True)
+class HeldFile:
+    """One file of a torrent the downloader holds: its place in the
+    ``.torrent`` (``index``, which no rename changes) and its path in the
+    torrent's folder now."""
+
+    index: int
+    name: str
+    size: int
+
+
+@dataclass(frozen=True)
+class HeldTorrent:
+    """A torrent as the downloader holds it now."""
+
+    hash: str
+    folder: str
+    complete: bool
+    moving: bool
+    """A move was accepted and has not landed: ``folder`` is still the old
+    one."""
+    files: tuple[HeldFile, ...]
+    """Empty until a magnet's metadata arrived."""
+
+
+@dataclass(frozen=True)
 class FileIdentity:
     """One file directly in a folder, as a version swap names it.
 
@@ -144,8 +169,9 @@ class DownloaderProtocol(Protocol):
         """Get information about torrents.
 
         Args:
-            tracked: The torrents to report on. A downloader may return
-                others too, so callers match results by hash.
+            tracked: The torrents to report on, with their files. A
+                downloader may return others too, without files, so callers
+                match results by hash.
             status_filter: Filter by torrent state (e.g., "completed", "downloading").
             category: Filter by category name.
             tag: Filter by tag.
@@ -184,19 +210,29 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
 
     async def add_torrents(
         self,
-        urls: list[str] | None = None,
-        save_path: str | None = None,
-        torrent_files: list[bytes] | None = None,
+        urls: list[str],
+        save_path: str,
     ) -> bool:
-        """Add torrents to the downloader.
+        """Ask the downloader to download ``urls`` (magnets or ``.torrent``
+        links) into ``save_path``.
 
-        Args:
-            urls: List of torrent URLs or magnet links.
-            save_path: Directory to save downloaded files.
-            torrent_files: List of torrent file contents (bytes).
+        False when it refused one (a magnet it already holds, a link that is
+        none). True says only that it took them: it fetches a ``.torrent``
+        afterwards, and that can fail. ``held_hashes`` says what is there.
+        """
+        ...
 
-        Returns:
-            True if torrents were added successfully, False otherwise.
+    async def held(self, hashes: Sequence[str]) -> dict[str, HeldTorrent]:
+        """Those of ``hashes`` the downloader holds, in any state or
+        category, by lowercase hash, each with its files. Raises when the
+        downloader cannot answer.
+        """
+        ...
+
+    async def original_names(self, torrent_hash: str) -> dict[int, str]:
+        """The path each file has in the ``.torrent``, by index: what the
+        release group named it, whatever it was renamed to since. Raises when
+        the downloader cannot tell (not held, no metadata yet).
         """
         ...
 
@@ -245,20 +281,20 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         ...
 
     async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
-        """Move torrent to a new location.
+        """Move the torrents of ``hashes`` to the folder ``new_location``.
 
-        Args:
-            hashes: List of torrent hashes to move.
-            new_location: New save path for the torrents.
-
-        Returns:
-            True if the torrents were moved, False otherwise.
+        False when one was left where it is because another file has the name
+        of one of its files there. The others are on their way: the
+        downloader answers before it moves them, and ``held`` says where they
+        are. Raises when the downloader refused or cannot answer.
         """
         ...
 
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         """Every file directly in ``folder``, downloads in progress included,
-        each with the torrent it belongs to when the downloader knows it.
+        each with the torrent it belongs to when the downloader knows it. A
+        file of no torrent has no ``file_id`` and no ``size``; qBittorrent
+        lists those from 5.0 on.
 
         Empty when the folder does not exist. Raises when the downloader
         cannot answer.
