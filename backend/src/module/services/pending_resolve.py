@@ -13,17 +13,21 @@ from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.keyed_locks import KeyedLocks
 from module.concurrency.mutation import serialized
 from module.concurrency.rss_lock import shared_rss_locks
 from module.domain.models.pending_enrichment import PendingTorrentEnrichment
 from module.domain.parser.title_parser import TitleParser
 from module.mikan.parser import MikanRef
 from module.repositories.rss import RSSRepository
-from module.repositories.torrent import TorrentRepository
 from module.services.pending_enrichment import PendingEnrichmentService
 from module.services.pipeline.rss_pipeline import FeedItem, finalize_resolved_item
 
 logger = logging.getLogger(__name__)
+
+_resolving = KeyedLocks()
+"""Per feed, the one resolve in flight. The others of the feed wait for it, so
+a feed lock none of them gets is held by a refresh or a re-subscribe."""
 
 
 @dataclass(frozen=True)
@@ -42,9 +46,9 @@ class QueuedRow:
 
 @dataclass(frozen=True)
 class Resolved:
-    """Mikan named the show and the row left the queue. ``stored``: its
-    torrent is there; False when the show's rule is disabled or its filter
-    excludes the torrent."""
+    """Mikan named the show and the row left the queue. ``stored``: the
+    torrent is stored under the show's rule; False when that rule is disabled
+    or its filter excludes the torrent."""
 
     mikan_bangumi_id: int
     mikan_subgroup_id: int
@@ -81,36 +85,53 @@ async def resolve_pending_row(
     The feed's lock (``shared_rss_locks``) is held throughout, so the refresh
     pipeline cannot queue the torrent again right after this removed it.
     Mikan is asked outside the change queue; what it answered is recorded in
-    one turn of it, on the row as it is then.
+    one turn of it, on the row as it is then. A resolve of the same feed in
+    flight is waited for; a refresh or re-subscribe of it answers ``Busy``.
     """
-    lock = await shared_rss_locks().try_acquire(queued.rss_id)
-    if lock is None:
-        logger.debug(
-            "[pending_resolve] %s skipped: rss_id=%d is being refreshed or recreated",
-            queued.info_hash, queued.rss_id,
-        )
-        return Busy()
-    try:
-        ref: Optional[MikanRef] = None
-        error = "resolver returned None"
+    async with _resolving.hold([queued.rss_id]):
+        lock = await shared_rss_locks().try_acquire(queued.rss_id)
+        if lock is None:
+            logger.debug(
+                "[pending_resolve] %s skipped: rss_id=%d is being refreshed or recreated",
+                queued.info_hash, queued.rss_id,
+            )
+            return Busy()
         try:
-            ref = await mikan_resolver.resolve(queued.info_hash)
-        except Exception as exc:
-            error = f"{type(exc).__name__}: {exc}"
-            logger.warning("[pending_resolve] %s failed: %s", queued.info_hash, error)
-        async with serialized(session):
-            row = await PendingEnrichmentService(session).get(queued.info_hash)
-            if row is None or QueuedRow.of(row) != queued:
-                return Gone()
-            outcome = StillPending(error) if ref is None else await _finalize(session, row, ref)
-            if isinstance(outcome, StillPending):
-                await PendingEnrichmentService(session).mark_attempted(
-                    queued.info_hash, error=outcome.error
-                )
-            await session.commit()
-            return outcome
-    finally:
-        lock.release()
+            return await _resolve(session, queued, mikan_resolver)
+        finally:
+            lock.release()
+
+
+async def _resolve(
+    session: AsyncSession, queued: QueuedRow, mikan_resolver: Any
+) -> Resolved | StillPending | Gone:
+    async with serialized(session):
+        if await _queued_row(session, queued) is None:
+            return Gone()
+    ref: Optional[MikanRef] = None
+    error = "resolver returned None"
+    try:
+        ref = await mikan_resolver.resolve(queued.info_hash)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        logger.warning("[pending_resolve] %s failed: %s", queued.info_hash, error)
+    async with serialized(session):
+        row = await _queued_row(session, queued)
+        if row is None:
+            return Gone()
+        outcome = StillPending(error) if ref is None else await _finalize(session, row, ref)
+        if isinstance(outcome, StillPending):
+            await PendingEnrichmentService(session).mark_attempted(
+                queued.info_hash, error=outcome.error
+            )
+        await session.commit()
+        return outcome
+
+
+async def _queued_row(session: AsyncSession, queued: QueuedRow) -> Optional[PendingTorrentEnrichment]:
+    """``queued`` as it is now; None when it left the queue."""
+    row = await PendingEnrichmentService(session).get(queued.info_hash)
+    return row if row is not None and QueuedRow.of(row) == queued else None
 
 
 async def _finalize(
@@ -121,8 +142,7 @@ async def _finalize(
     if item is None:
         return StillPending(f"rss_id={row.rss_id} no longer exists")
     try:
-        await finalize_resolved_item(session, item=item, mikan_ref=ref)
-        torrent = await TorrentRepository(session).get_by_hash(info_hash)
+        stored = await finalize_resolved_item(session, item=item, mikan_ref=ref)
     except Exception as exc:
         logger.exception("[pending_resolve] finalize failed for %s: %s", info_hash, exc)
         await session.rollback()
@@ -131,7 +151,7 @@ async def _finalize(
     return Resolved(
         ref.mikan_bangumi_id,
         ref.mikan_subgroup_id,
-        stored=torrent is not None and torrent.bangumi_id is not None,
+        stored=stored,
     )
 
 

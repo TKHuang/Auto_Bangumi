@@ -46,9 +46,12 @@ class PendingEnrichmentService:
         await self.session.execute(stmt)
 
     async def get(self, info_hash: str) -> Optional[PendingTorrentEnrichment]:
+        """The queued row as it is now, also when the session read it before."""
         return (
             await self.session.execute(
-                select(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
+                select(PendingTorrentEnrichment)
+                .where(PendingTorrentEnrichment.info_hash == info_hash)
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
 

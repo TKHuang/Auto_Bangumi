@@ -188,7 +188,7 @@ async def finalize_resolved_item(
     *,
     item: FeedItem,
     mikan_ref: MikanRef,
-) -> None:
+) -> bool:
     """Persist the Series → Bangumi → Torrent chain for a resolved feed item.
 
     Shared by ``RssPipeline._process_item`` (live RSS refresh) and the
@@ -197,9 +197,13 @@ async def finalize_resolved_item(
     query parameters (review H-2). Every outcome it decides (a new or matched
     torrent, one the bangumi's filter excludes, a new bangumi held for review)
     removes the matching pending_enrichment row; an exception keeps it queued.
+
+    Returns whether the torrent is stored under the show's rule: False when
+    the rule is disabled or its filter excludes the torrent.
     """
-    await _persist_resolved_item(session, item=item, mikan_ref=mikan_ref)
+    stored = await _persist_resolved_item(session, item=item, mikan_ref=mikan_ref)
     await PendingEnrichmentService(session).remove(item.info_hash)
+    return stored
 
 
 async def _persist_resolved_item(
@@ -207,7 +211,7 @@ async def _persist_resolved_item(
     *,
     item: FeedItem,
     mikan_ref: MikanRef,
-) -> None:
+) -> bool:
     # A Mikan show page is one season: its title's marker wins over the
     # torrent name's. Only a new series takes it; a known one keeps its season.
     title_season = season_from_title(mikan_ref.canonical_title)
@@ -235,7 +239,7 @@ async def _persist_resolved_item(
             resolved.series.id,
             mikan_ref.mikan_subgroup_id,
         )
-        return
+        return False
     authoritative_rss_link = build_season_rss_url(
         mikan_ref.mikan_bangumi_id,
         mikan_ref.mikan_subgroup_id,
@@ -271,7 +275,7 @@ async def _persist_resolved_item(
                 bangumi.id,
                 filter_value,
             )
-            return
+            return True
     elif excludes_by_filter(item.raw_name, bangumi.filter):
         if bangumi.pending_review:
             await torrent_repo.create_or_ignore({
@@ -290,7 +294,7 @@ async def _persist_resolved_item(
             bangumi.id,
             bangumi.filter,
         )
-        return
+        return bangumi.pending_review
 
     await torrent_repo.create_or_ignore({
         "bangumi_id": bangumi.id,
@@ -302,3 +306,4 @@ async def _persist_resolved_item(
         "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
         "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
     })
+    return True

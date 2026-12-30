@@ -336,6 +336,56 @@ class TestRetryPending:
         assert await world.queued() == []
         assert await world.stored() == (1, [_HASH])
 
+    async def test_a_torrent_its_rule_excludes_is_not_reported_as_another_rules(self, world, db_session):
+        """Another rule holds the same torrent; the show's own rule excludes it."""
+        await _queue(db_session, info_hash="b" * 40)
+        world.mikan(_REF)
+        assert (await world.retry()).json()["resolved"] is True
+        async with serialized(db_session):
+            rule = (await db_session.scalars(select(Bangumi))).one()
+            rule.filter = "Show"
+            other = Bangumi(series_id=rule.series_id, group_name="other", mikan_subgroup_id=8)
+            db_session.add(other)
+            await db_session.flush()
+            db_session.add(Torrent(bangumi_id=other.id, name="t", url="u", hash="b" * 40, pikpak_cloud_path="/x"))
+            await db_session.commit()
+
+        body = (await world.retry("b" * 40)).json()
+
+        assert (body["resolved"], body["outcome"]) == (False, "excluded")
+
+    async def test_a_torrent_stored_now_is_reported_beside_an_older_row_of_no_rule(self, world, db_session):
+        async with serialized(db_session):
+            db_session.add(Torrent(name="t", url="u", hash=_HASH, pikpak_cloud_path="/x"))
+            await db_session.commit()
+        world.mikan(_REF)
+
+        body = (await world.retry()).json()
+
+        assert (body["resolved"], body["outcome"]) == (True, "resolved")
+        assert await world.stored() == (1, [_HASH, _HASH])
+
+    async def test_two_retries_of_one_feed_at_once_both_resolve(self, world, db_session):
+        await _queue(db_session, info_hash="b" * 40)
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def slow(_info_hash):
+            asked.set()
+            await answer.wait()
+            return _REF
+
+        world.mikan(slow)
+        async with asyncio.timeout(10):
+            first = asyncio.create_task(world.retry())
+            await asked.wait()
+            second = asyncio.create_task(world.retry("b" * 40))
+            await asyncio.sleep(0.05)
+            answer.set()
+            outcomes = [(await reply).json()["outcome"] for reply in (first, second)]
+
+        assert outcomes == ["resolved", "resolved"]
+        assert await world.queued() == []
+
     async def test_a_row_another_feed_queued_meanwhile_is_left_alone(self, world, db_session):
         async def replaced(_info_hash):
             async with serialized(db_session):
@@ -397,18 +447,21 @@ class TestRetryPending:
                 world.mikan(slow)
                 retrying = asyncio.create_task(world.retry())
                 await asked.wait()
-                summary = await drain(late_resolver)
+                draining = asyncio.create_task(drain(late_resolver))
+                await asyncio.sleep(0.05)
                 answer.set()
                 body = (await retrying).json()
                 assert body["resolved"] is True
-                assert summary == {"attempted": 1, "resolved": 0, "still_pending": 1}
+                assert await draining == {"attempted": 1, "resolved": 0, "still_pending": 0}
             else:
                 draining = asyncio.create_task(drain(slow_resolver))
                 await asked.wait()
                 late_resolver = world.mikan(_REF)
-                body = (await world.retry()).json()
+                retrying = asyncio.create_task(world.retry())
+                await asyncio.sleep(0.05)
                 answer.set()
-                assert (body["resolved"], body["outcome"]) == (False, "busy")
+                body = (await retrying).json()
+                assert (body["resolved"], body["outcome"]) == (False, "gone")
                 assert await draining == {"attempted": 1, "resolved": 1, "still_pending": 0}
         late_resolver.resolve.assert_not_awaited()
         assert await world.stored() == (1, [_HASH])
