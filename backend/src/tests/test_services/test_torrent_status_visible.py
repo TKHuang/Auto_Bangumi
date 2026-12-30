@@ -152,5 +152,5 @@ async def test_an_episode_whose_official_video_is_a_kept_file_counts_once(db_ses
 
     assert (card.torrents, len(card.episodes)) == (4, 4)
     assert EpisodeFacts(None, KNOWN_LONG_AGO) in card.episodes and EpisodeFacts(None, None) in card.episodes
-    assert [e.hash for e in card.episodes if e.hash] == [f"{1:040x}", f"{4:040x}"]
+    assert [e.key for e in card.episodes if e.key] == [f"{1:040x}", f"{4:040x}"]
     assert counts == {1: 2}

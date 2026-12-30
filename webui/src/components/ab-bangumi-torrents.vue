@@ -156,7 +156,8 @@ async function handleDownload(torrentId: number) {
         : t('notify.update_success')
     );
     getTorrents();
-    // The card behind this window counts the episode out at once.
+    // The card behind this window counts the episode out at once, unless its
+    // video is still in the library.
     useBangumiStore().getAll({ force: true });
   } catch (e: any) {
     // The request layer already showed the server's words for these.

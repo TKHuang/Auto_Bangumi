@@ -52,7 +52,7 @@ class _Downloader:
         self.asked.append([t.hash for t in tracked])
         if self._scan:
             return await self._scan()
-        return {t.hash.upper(): "error" for t in tracked}
+        return {t.key: "error" for t in tracked}
 
 
 async def test_add_all_schedules_runs_the_scan_at_once_with_the_rename_interval(monkeypatch):

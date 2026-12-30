@@ -32,6 +32,7 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
+from module.services.ledger_runtime import ledger_enabled
 from module.services.mikan_errors import ServiceError
 from module.services.relocate import relocating_cards_of, relocating_refusal
 from module.services.rss_engine import BackfillResult, RSSEngine
@@ -504,14 +505,18 @@ class SeasonCollectorService:
 
         # Pre-filter against downloader existing hashes (a read: the queue
         # is handed back while the downloader answers, then checked again).
+        # With PikPak no task speaks for a row that was never sent: a task of
+        # its hash is another card's download, and a new row gets its own.
         already_in_qb_torrents = []
-        tracked = await torrent_repo.tracked_by_hashes([t.hash for t in new_torrents if t.hash])
-        await session.commit()
-        async with outside_queue(session):
-            qb_torrents = await downloader.torrents_info(tracked)
-        if not await still(session, seen):
-            return _card_changed(_title)
-        qb_existing_hashes = {t.hash.lower() for t in qb_torrents if t.hash}
+        qb_existing_hashes: set[str] = set()
+        if not ledger_enabled(settings):
+            tracked = await torrent_repo.tracked_by_hashes([t.hash for t in new_torrents if t.hash])
+            await session.commit()
+            async with outside_queue(session):
+                qb_torrents = await downloader.torrents_info(tracked)
+            if not await still(session, seen):
+                return _card_changed(_title)
+            qb_existing_hashes = {t.hash.lower() for t in qb_torrents if t.hash}
 
         if qb_existing_hashes:
             truly_new_torrents = []

@@ -397,7 +397,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
         result = await session.execute(
             select(DownloadAttempt)
             .where(DownloadAttempt.info_hash.in_(chunk), DownloadAttempt.torrent_id.is_not(None))
-            .order_by(DownloadAttempt.id))
+            .order_by(DownloadAttempt.id).execution_options(populate_existing=True))
         for row in result.scalars():
             attempts[row.torrent_id].append(row)
     if not attempts:

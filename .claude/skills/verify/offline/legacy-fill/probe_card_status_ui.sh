@@ -1,10 +1,10 @@
 #!/bin/sh
 # The homepage card's X/Y in the built WebUI against `serve.py --card-status
 # --ui` (features/home-card-status.md). The card exists to show PikPak errors
-# at a glance, the moment the page opens, and a re-download at once: the
-# first frame shows 3/3 and no spinner; the tag is green at 3/3, yellow at
-# 2/3 and grey at 0/3; Download in the Torrents window counts E03 out on the
-# card behind it at once. With FULL=1 it also leaves the page open: E03's new
+# at a glance, the moment the page opens: the first frame shows 3/3 and no
+# spinner; the tag is green at 3/3, yellow at 2/3 and grey at 0/3; Download in
+# the Torrents window takes E03, whose video is in the library, off no card.
+# With FULL=1 it also leaves the page open: E03's video breaks, its new
 # download completes in the background and the card counts it within a poll
 # (60 s) with every card in place, and a poll changes nothing while the rule
 # window is open. One language and one size per server (VIEW=desktop is
@@ -81,12 +81,15 @@ shot 03-torrents-before
 run "[...document.querySelectorAll('tbody tr')].find((tr) => tr.innerText.includes('Show - 03')).querySelector('button').click()" > /dev/null
 sleep 1
 open_rows=$(run "document.querySelectorAll('tbody tr').length")
-must "$(tag) rows=$open_rows" '^1/3 notify rows=3$' "Download on E03 counts it out on the card behind the open window at once: 1/3"
+must "$(tag) rows=$open_rows" '^2/3 notify rows=3$' "Download on E03 leaves the card behind the open window as it was: 2/3"
 shot 04-after-download
 close_windows
 
 if [ "${FULL:-0}" = 1 ]; then
     before=$(run "$RECTS")
+    fixture cloud/state/3/error
+    cloud scan
+    wait_tag '1/3 notify' 70
     fixture cloud/finish/3
     fixture recover/0
     wait_tag '2/3 notify' 70
@@ -103,13 +106,13 @@ if [ "${FULL:-0}" = 1 ]; then
     close_windows
     wait_tag '1/3 notify' 70
     echo "PASS $VIEW $LANG_CODE: the next poll after the window closes catches up: 1/3"
-    fixture cloud/state/3/error
 else
     fixture cloud/state/1/error
 fi
+fixture cloud/state/3/error
 cloud scan
 home
-must "$(tag)" '^0/3 inactive$' "every episode broken or downloading again: 0/3, grey"
+must "$(tag)" '^0/3 inactive$' "every episode broken: 0/3, grey"
 shot 07-none
 
 echo "ALL CARD STATUS UI CHECKS PASSED ($VIEW $LANG_CODE)"

@@ -16,6 +16,7 @@ from module.domain.models.series import Series
 from module.domain.value_objects import ResponseModel
 from module.repositories.torrent import CardEpisodes
 from module.services import card_status
+from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
 
 
@@ -619,13 +620,10 @@ class TestGetTorrentStatus:
                     datetime.fromisoformat(renamed_at) if renamed_at else None
                 )
                 mock_t.get_visible_by_bangumi.return_value = [db_torrent]
-                online = []
-                for h, state, progress in online_torrents:
-                    o = MagicMock()
-                    o.hash = h
-                    o.state = state
-                    o.progress = progress
-                    online.append(o)
+                online = [
+                    TorrentInfo(hash=h, name="", state=state, progress=progress, save_path="", size=0, files=[])
+                    for h, state, progress in online_torrents
+                ]
                 dl = AsyncMock()
                 mock_dl.return_value = dl
                 dl.torrents_info = AsyncMock(return_value=online)

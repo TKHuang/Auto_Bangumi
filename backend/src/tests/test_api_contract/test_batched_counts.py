@@ -99,7 +99,8 @@ async def _facts_row_by_row(session, bangumi_id: int) -> list[EpisodeFacts]:
             facts.append(EpisodeFacts(None, None))
             continue
         newest = (await LedgerRepository(session).newest_attempts([torrent.id])).get(torrent.id)
-        facts.append(EpisodeFacts(torrent.hash.lower() if torrent.hash else None, done_since(
+        by_hash = torrent.hash.lower() if torrent.hash else None
+        facts.append(EpisodeFacts(newest.pikpak_task_id if newest else by_hash, done_since(
             downloaded=torrent.downloaded, renamed_at=torrent.renamed_at,
             newest_state=AttemptState(newest.state) if newest else None,
             newest_finished_at=newest.finished_at if newest else None,
@@ -155,7 +156,7 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
             continue
         session.add(DownloadAttempt(
             torrent_id=attempt_of, info_hash=f"{attempt_of:040x}", account_key="pikpak:a",
-            state=state, finished_at=finished,
+            pikpak_task_id=f"VOtask{attempt_of}", state=state, finished_at=finished,
         ))
     await session.flush()
     for i, old, new in two_releases:
@@ -188,12 +189,13 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
     await session.commit()
 
 
+_SEEN = ["completed", "error", "missing", "downloading", "stalledUP"]
 _STATES = {
-    f"{i:04x}{n:02x}": ["completed", "error", "missing", "downloading", "stalledUP"][(i + n) % 5]
+    f"{i:04x}{n:02x}": _SEEN[(i + n) % 5]
     for i in range(1, BANGUMI + 1)
     for n in range(3)
     if i % 3
-}
+} | {f"VOtask{torrent_id}": _SEEN[torrent_id % 5] for torrent_id in range(1, 3 * BANGUMI) if torrent_id % 4}
 SCAN = after_scan({}, _STATES, _STATES, datetime(2026, 1, 15))
 
 
@@ -268,14 +270,14 @@ class TestGetAll:
         the database says is not there."""
         await _seed(db_session)
 
-        scanned = set(await card_status.done_hashes(db_session))
+        scanned = set(await card_status.done_downloads(db_session))
 
         done = {
-            f.hash
+            f.key
             for row in await BangumiRepository(db_session).get_listed()
             if not row.deleted
             for f in await _facts_row_by_row(db_session, row.id)
-            if f.hash and f.done_since is not None
+            if f.key and f.done_since is not None
         }
         assert scanned == done
         retired = {

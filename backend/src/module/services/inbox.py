@@ -12,7 +12,8 @@ An attempt that turns ``complete`` marks its torrent row downloaded in the
 same turn (``TorrentRepository.mark_downloaded_by_attempt``, a row still
 waiting only): a crash between a refresh's submit and its own record never
 sends the torrent again, and a re-download the owner asks for later starts
-a new attempt.
+a new attempt. Whatever an attempt writes on its row, it writes only while
+it speaks for it (``TorrentRepository.row_of_attempt``).
 
 Order of a submit (``submit``), each step committed before the next:
 
@@ -809,13 +810,10 @@ class InboxService:
                 return
             withdrawn = owner_wants is not None and not await owner_wants()
             if withdrawn:
-                if await self.repo.advance_attempt(
-                    attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.TASK_ERROR,
-                    problem_detail=InventoryNote(message=f"{WITHDRAWN}: the torrent no longer waited for "
-                                                         "download (disabled, excluded or filtered out)").text(),
-                    next_check_at=None,
-                ):
-                    await self._requeue(current)
+                await self._fail_unsent(
+                    attempt_id, AttemptProblem.TASK_ERROR,
+                    InventoryNote(message=f"{WITHDRAWN}: the torrent no longer waited for "
+                                          "download (disabled, excluded or filtered out)"), requeue=True, hold=False)
             else:
                 await self.repo.set_attempt_problem(attempt_id, None, began.text(), now + RESUBMIT_COOLDOWN)
         if withdrawn:
@@ -858,22 +856,35 @@ class InboxService:
         async with self._turn():
             if refused.reason == "duplicate":
                 message += await self._duplicate_hint(attempt_id, info_hash)
-            moved = await self.repo.advance_attempt(
-                attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.TASK_ERROR,
-                problem_detail=InventoryNote(submit=NOT_SENT, message=message).text(),
-                next_check_at=None,
-            )
-            if moved and not await self._hold_asked(attempt_id) and requeue:
-                await self._requeue(await self._attempt(attempt_id))
+            await self._fail_unsent(attempt_id, AttemptProblem.TASK_ERROR,
+                                    InventoryNote(submit=NOT_SENT, message=message), requeue=requeue)
         return None, False
 
+    async def _fail_unsent(self, attempt_id: int, problem: AttemptProblem, note: InventoryNote, *,
+                           requeue: bool = False, hold: bool = True) -> None:
+        """Inside a queue turn: a ``submitting`` attempt that made no task of
+        its own fails. With ``hold``, a collection the owner asked for is not
+        left waiting for the downloader, so no refresh or recovery sends it
+        again; the owner does. With ``requeue`` any other row waits again,
+        also when another dispatch that saw the attempt live has marked it
+        downloaded."""
+        torrents = TorrentRepository(self.session)
+        row = await torrents.row_of_attempt(attempt_id)
+        asked = await self._asked_collection(attempt_id) if hold else None
+        if not await self.repo.advance_attempt(attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED,
+                                               problem=problem, problem_detail=note.text(), next_check_at=None):
+            return
+        if asked is not None:
+            asked.downloaded = True
+        elif requeue and row is not None:
+            await torrents.requeue_unsent(row.id)
+
     async def _asked_collection(self, attempt_id: int) -> Optional[Torrent]:
-        """Inside a queue turn: the attempt's row when it is a collection the
-        owner asked to download (``TorrentState.QUEUED``, set by Download)."""
+        """Inside a queue turn, the attempt still live: its row when it is a
+        collection the owner asked to download (``TorrentState.QUEUED``, set
+        by Download)."""
         attempt = await self._attempt(attempt_id)
-        if attempt is None or attempt.torrent_id is None:
-            return None
-        torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
+        torrent = await TorrentRepository(self.session).row_of_attempt(attempt_id)
         if torrent is None or torrent.state != TorrentState.QUEUED or torrent.bangumi_id is None:
             return None
         bangumi = await BangumiRepository(self.session).get_by_id(torrent.bangumi_id)
@@ -881,25 +892,6 @@ class InboxService:
                 {torrent.id: (attempt.info_hash, torrent.name, bangumi.season)}):
             return None
         return torrent
-
-    async def _hold_asked(self, attempt_id: int) -> bool:
-        """Inside the queue turn that fails an attempt which made no task of
-        its own: a collection the owner asked for is not left waiting for the
-        downloader, so no refresh or recovery sends it again; the owner does.
-        False for every other row."""
-        torrent = await self._asked_collection(attempt_id)
-        if torrent is None:
-            return False
-        torrent.downloaded = True
-        return True
-
-    async def _requeue(self, attempt: Optional[_Attempt]) -> None:
-        """Inside a queue turn: a dispatch's attempt ended before any task.
-        Another dispatch that saw it live may have marked its row
-        downloaded; the row waits again (no other attempt of it can be
-        live, ``uq_attempt_live``)."""
-        if attempt is not None and attempt.torrent_id is not None:
-            await TorrentRepository(self.session).requeue_unsent(attempt.torrent_id)
 
     async def _duplicate_hint(self, attempt_id: int, info_hash: str) -> str:
         """Inside a queue turn: ``DUPLICATE_HINT``, with what the ledger
@@ -991,11 +983,7 @@ class InboxService:
                                          f"{task.root_file_id} is outside the attempt's folder",
                                  dropped_task=task.task_id, dropped_root=task.root_file_id)
             async with self._turn():
-                if await self.repo.advance_attempt(
-                    attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.UNMATCHED_FILES,
-                    problem_detail=note.text(), next_check_at=None,
-                ):
-                    await self._hold_asked(attempt_id)
+                await self._fail_unsent(attempt_id, AttemptProblem.UNMATCHED_FILES, note)
             logger.warning("[inbox] attempt %s: drive answered task %s from outside its folder", attempt_id,
                            task.task_id)
             return
@@ -1013,14 +1001,8 @@ class InboxService:
             return
         if not (reused and may_retry):
             async with self._turn():
-                if await self.repo.advance_attempt(
-                    attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED,
-                    problem=AttemptProblem.UNMATCHED_FILES,
-                    problem_detail=InventoryNote(message=f"the drive answered task {task.task_id} of "
-                                                         f"attempt {owner_id}").text(),
-                    next_check_at=None,
-                ):
-                    await self._hold_asked(attempt_id)
+                await self._fail_unsent(attempt_id, AttemptProblem.UNMATCHED_FILES, InventoryNote(
+                    message=f"the drive answered task {task.task_id} of attempt {owner_id}"))
             logger.warning("[inbox] attempt %s: drive answered attempt %s's task %s", attempt_id,
                            owner_id, task.task_id)
             return
@@ -1819,11 +1801,12 @@ class InboxService:
             return await self._wait(attempt, problem, note, now)
         kept = InventoryNote(foreign=note.foreign, foreign_ids=note.foreign_ids, confirmed=note.confirmed)
         detail = kept.text() if note.foreign_ids or note.confirmed is not None else None
+        torrents = TorrentRepository(self.session)
+        torrent = await torrents.row_of_attempt(attempt.id)
         completed = await self.repo.advance_attempt(attempt.id, AttemptState.INVENTORYING, AttemptState.COMPLETE,
                                                     problem=None, problem_detail=detail, next_check_at=None)
-        if completed and attempt.torrent_id is not None and await TorrentRepository(
-                self.session).mark_downloaded_by_attempt(attempt.torrent_id):
-            logger.info("[inbox] attempt %s: torrent %s marked downloaded", attempt.id, attempt.torrent_id)
+        if completed and torrent is not None and await torrents.mark_downloaded_by_attempt(torrent.id):
+            logger.info("[inbox] attempt %s: torrent %s marked downloaded", attempt.id, torrent.id)
         logger.info("[inbox] attempt %s: complete, %d files", attempt.id, len(files))
         return AttemptState.COMPLETE
 

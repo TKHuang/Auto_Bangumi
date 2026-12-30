@@ -1,5 +1,7 @@
-from collections.abc import Collection, Iterable
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime, timezone
+from types import MappingProxyType
 from typing import NamedTuple, Optional
 
 from sqlalchemy import and_, delete, func, or_, select, update
@@ -9,7 +11,13 @@ from sqlalchemy.orm import aliased
 
 from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts, done_since
 from module.domain.filters import excludes_by_filter
-from module.domain.ledger_states import AttemptState, Placement, Seen
+from module.domain.ledger_states import (
+    AttemptState,
+    FileKind,
+    Placement,
+    Seen,
+    speaks_for_row,
+)
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt
@@ -24,6 +32,16 @@ from module.domain.value_objects import TrackedTorrent
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 
+_GONE = (Seen.TRASHED, Seen.CONFIRMED_GONE)
+"""What a read of a file showed when it is not there; one that could not tell
+(``not_visible``) says nothing."""
+
+
+def _held_official(file):
+    """The official file is one the ledger holds: the cloud showed it once.
+    One no read ever showed was only noted when the ledger began."""
+    return and_(file.placement == Placement.OFFICIAL, or_(file.seen != Seen.NOT_VISIBLE, file.seen_at.is_not(None)))
+
 
 class CardEpisodes(NamedTuple):
     """A card's visible torrents and what the database says of each of its
@@ -31,6 +49,40 @@ class CardEpisodes(NamedTuple):
 
     torrents: int
     episodes: list[EpisodeFacts]
+    videos: Mapping[str, TrackedTorrent] = MappingProxyType({})
+    """What to ask the downloader for each episode's ``key`` that is a task
+    or a file; any other ``key`` is a torrent's hash."""
+
+
+class _Row(NamedTuple):
+    """A torrent and its newest attempt, as ``card_episodes`` reads them."""
+
+    id: Optional[int]
+    hash: Optional[str]
+    downloaded: Optional[bool]
+    renamed_at: Optional[datetime]
+    attempt_id: Optional[int]
+    state: Optional[str]
+    finished_at: Optional[datetime]
+    task_id: Optional[str]
+
+    @property
+    def before_the_ledger(self) -> bool:
+        return self.state is None or AttemptState(self.state) is AttemptState.LEGACY
+
+
+class _Official(NamedTuple):
+    """A slot's official video and the attempt that brought it, as
+    ``card_episodes`` reads them."""
+
+    id: Optional[int]
+    file_id: Optional[str]
+    folder_id: Optional[str]
+    seen: Optional[str]
+    seen_at: Optional[datetime]
+    attempt_id: Optional[int]
+    task_id: Optional[str]
+    root_file_id: Optional[str]
 
 
 class TorrentRepository:
@@ -177,6 +229,99 @@ class TorrentRepository:
         """Like ``tracked``, reading the row ``get_by_hash`` picks per hash."""
         return self.tracked((await self.get_by_hashes(hashes)).values())
 
+    async def _held_tasks(self, hashes: Collection[str]) -> dict[str, frozenset[str]]:
+        """The tasks download attempts of each hash hold: they speak for
+        their attempts only."""
+        held: dict[str, set[str]] = defaultdict(set)
+        for chunk in in_chunks(hashes):
+            rows = await self.session.execute(
+                select(DownloadAttempt.info_hash, DownloadAttempt.pikpak_task_id).where(
+                    DownloadAttempt.info_hash.in_(chunk), DownloadAttempt.pikpak_task_id.is_not(None))
+            )
+            for info_hash, task_id in rows:
+                held[info_hash].add(task_id)
+        return {info_hash: frozenset(tasks) for info_hash, tasks in held.items()}
+
+    async def matched_by_hash(self, hashes: Collection[str]) -> dict[str, TrackedTorrent]:
+        """What to ask the downloader for each of ``hashes``, the ones no
+        download attempt speaks for, in the folder of the row ``get_by_hash``
+        picks ("" when it names none)."""
+        rows = await self.get_by_hashes(list(hashes))
+        held = await self._held_tasks(hashes)
+        return {h: TrackedTorrent(h, (rows[h].pikpak_cloud_path if h in rows else None) or "",
+                                  held_tasks=held.get(h, frozenset())) for h in hashes}
+
+    async def tracked_downloads(
+        self, torrents: Iterable[Torrent], newest: Mapping[int, DownloadAttempt]
+    ) -> dict[int, TrackedTorrent]:
+        """With PikPak, by torrent ID, the one download that speaks for each
+        torrent: the task of its newest attempt (``newest``), or for a torrent
+        from before the ledger the tasks of its hash. A torrent whose newest
+        attempt has no task, or is over and the torrent queued again since,
+        has none."""
+        found: dict[int, TrackedTorrent] = {}
+        old: list[Torrent] = []
+        for t in torrents:
+            attempt = newest.get(t.id)
+            if attempt is None or AttemptState(attempt.state) is AttemptState.LEGACY:
+                old.append(t)
+            elif attempt.pikpak_task_id and speaks_for_row(
+                    AttemptState(attempt.state), newest=True, downloaded=t.downloaded):
+                found[t.id] = TrackedTorrent(attempt.info_hash, t.pikpak_cloud_path or "",
+                                             task_id=attempt.pikpak_task_id)
+        held = await self._held_tasks({t.hash for t in old if t.hash})
+        return found | {t.id: TrackedTorrent(t.hash, t.pikpak_cloud_path or "",
+                                             held_tasks=held.get(t.hash, frozenset())) for t in old if t.hash}
+
+    async def row_of_attempt(self, attempt_id: int) -> Optional[Torrent]:
+        """Inside a queue turn: the torrent whose ``downloaded``,
+        ``renamed_at`` or rename status what happens to the attempt may still
+        write (``speaks_for_row``), read again; None when it has no torrent
+        any more, or the torrent was queued again or sent again since. A
+        writer that ends the attempt asks before it ends it."""
+        attempt = (await self.session.execute(
+            select(DownloadAttempt.torrent_id, DownloadAttempt.state).where(DownloadAttempt.id == attempt_id)
+        )).one_or_none()
+        if attempt is None or attempt.torrent_id is None:
+            return None
+        torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
+        if torrent is None:
+            return None
+        newest = await self.session.scalar(
+            select(func.max(DownloadAttempt.id)).where(DownloadAttempt.torrent_id == torrent.id))
+        speaks = speaks_for_row(AttemptState(attempt.state), newest=newest == attempt_id,
+                                downloaded=torrent.downloaded)
+        return torrent if speaks else None
+
+    async def official_sources(self, torrent_ids: Collection[int]) -> dict[int, set[Optional[int]]]:
+        """By torrent, the attempts that brought the official videos the
+        library has of it (None: from before the ledger). A torrent with none
+        is absent."""
+        found: dict[int, set[Optional[int]]] = defaultdict(set)
+        for chunk in in_chunks(torrent_ids):
+            rows = await self.session.execute(
+                select(SlotMember.torrent_id, CloudFile.attempt_id)
+                .join(CloudFile, CloudFile.id == SlotMember.file_ref).where(
+                    SlotMember.torrent_id.in_(chunk), CloudFile.kind == FileKind.VIDEO,
+                    _held_official(CloudFile), CloudFile.seen.not_in(_GONE))
+            )
+            for torrent_id, attempt_id in rows:
+                found[torrent_id].add(attempt_id)
+        return dict(found)
+
+    async def single_file_attempts(self, attempt_ids: Collection[int]) -> set[int]:
+        """Of these attempts, the ones whose task's root is the downloaded
+        file itself, not a folder that is emptied and trashed once its files
+        are in the library."""
+        found: set[int] = set()
+        for chunk in in_chunks(attempt_ids):
+            found.update(await self.session.scalars(
+                select(DownloadAttempt.id).join(CloudFile, and_(
+                    CloudFile.attempt_id == DownloadAttempt.id,
+                    CloudFile.file_id == DownloadAttempt.root_file_id)).where(DownloadAttempt.id.in_(chunk))
+            ))
+        return found
+
     async def create(self, data: dict) -> Torrent:
         torrent = Torrent(**data)
         self.session.add(torrent)
@@ -308,15 +453,16 @@ class TorrentRepository:
 
     async def card_episodes(self, bangumi_ids: Collection[int]) -> dict[int, CardEpisodes]:
         """Each card's visible torrents and episodes, one statement per
-        ``IN_CHUNK`` ids. An episode is the torrent that stands for it: the
-        slot's active release (whichever bangumi it belongs to), or the
-        torrent itself when it is in no slot; it is done since it was renamed,
-        else since its newest download attempt completed
-        (``domain/card_completion.py``). A slot whose official video is a file
-        the owner kept, held official and last read live, is done with no
-        hash; a slot with no active release is not done. A collection in no
-        slot (downloading, stopped short, not tidied yet) is no episode of
-        its own: its episodes count by their slots once it has them.
+        ``IN_CHUNK`` ids. An episode whose slot's active release has a file in
+        the library the ledger holds is done while that file is there
+        (``_official_facts``), whatever a later download of it does. Any
+        other episode is the torrent that stands for it: the slot's active
+        release (whichever bangumi it belongs to), or the torrent itself when
+        it is in no slot; it is done since it was renamed, else since its
+        newest download attempt completed (``domain/card_completion.py``). A
+        slot with no active release is not done. A collection in no slot
+        (downloading, stopped short, not tidied yet) is no episode of its
+        own: its episodes count by their slots once it has them.
 
         Every id is a key, with no torrents and no episodes when it has no
         visible torrent."""
@@ -331,6 +477,8 @@ class TorrentRepository:
         )
         own_newest, active_newest = aliased(newest), aliased(newest)
         own_attempt, active_attempt = aliased(DownloadAttempt), aliased(DownloadAttempt)
+        source = aliased(DownloadAttempt)
+        videos: dict[int, dict[str, TrackedTorrent]] = {bangumi_id: {} for bangumi_id in bangumi_ids}
         torrents: dict[int, set[int]] = {bangumi_id: set() for bangumi_id in bangumi_ids}
         grouped: dict[int, dict[tuple[bool, int], EpisodeFacts]] = {
             bangumi_id: {} for bangumi_id in bangumi_ids
@@ -341,12 +489,11 @@ class TorrentRepository:
         for chunk in in_chunks(grouped):
             stmt = (
                 select(
-                    Torrent.id, Torrent.bangumi_id, Torrent.hash, Torrent.downloaded,
-                    Torrent.renamed_at, own_attempt.state, own_attempt.finished_at,
-                    SlotMember.slot_id, active_torrent.id, active_torrent.hash,
-                    active_torrent.downloaded, active_torrent.renamed_at,
-                    active_attempt.state, active_attempt.finished_at, active_file.id,
-                    own_attempt.info_hash, Torrent.name, Series.season,
+                    Torrent.bangumi_id, SlotMember.slot_id, active_member.torrent_id, own_attempt.info_hash,
+                    Torrent.name, Series.season,
+                    *_row_columns(Torrent, own_attempt), *_row_columns(active_torrent, active_attempt),
+                    active_file.id, active_file.file_id, active_file.seen_parent_id, active_file.seen,
+                    active_file.seen_at, source.id, source.pikpak_task_id, source.root_file_id,
                 )
                 .select_from(Torrent)
                 .outerjoin(Bangumi, Bangumi.id == Torrent.bangumi_id)
@@ -368,46 +515,39 @@ class TorrentRepository:
                 .outerjoin(
                     active_file,
                     and_(
-                        active_member.torrent_id.is_(None),
                         active_file.id == active_member.file_ref,
                         active_file.slot_id == EpisodeSlot.id,
-                        active_file.placement == Placement.OFFICIAL,
-                        active_file.seen == Seen.LIVE,
+                        _held_official(active_file),
                     ),
                 )
+                .outerjoin(source, source.id == active_file.attempt_id)
                 .where(
                     Torrent.bangumi_id.in_(chunk),
                     Torrent.state != TorrentState.EXCLUDED,
                 )
                 .order_by(Torrent.id, SlotMember.slot_id)
             )
-            for (
-                torrent_id, bangumi_id, torrent_hash, downloaded, renamed_at, state, finished_at,
-                slot_id, active_id, active_hash, active_downloaded, active_renamed_at,
-                active_state, active_finished_at, kept_file, info_hash, name, season,
-            ) in (await self.session.execute(stmt)).all():
-                torrents[bangumi_id].add(torrent_id)
-                episodes = grouped[bangumi_id]
+            for bangumi_id, slot_id, holder_id, info_hash, name, season, *rest in (
+                    await self.session.execute(stmt)).all():
+                n = len(_Row._fields)
+                own, active, official = _Row(*rest[:n]), _Row(*rest[n:2 * n]), _Official(*rest[2 * n:])
+                torrents[bangumi_id].add(own.id)
+                episodes, asked = grouped[bangumi_id], videos[bangumi_id]
                 if slot_id is None:
-                    episodes[(False, torrent_id)] = _facts(
-                        torrent_hash, downloaded, renamed_at, state, finished_at
-                    )
+                    episodes[(False, own.id)] = _facts(own, asked)
                     if info_hash:
-                        unslotted[torrent_id] = (info_hash, name, 1 if season is None else season)
-                        owners[torrent_id] = bangumi_id
-                elif kept_file is not None:
-                    episodes[(True, slot_id)] = EpisodeFacts(None, KNOWN_LONG_AGO)
-                elif active_id is None:
+                        unslotted[own.id] = (info_hash, name, 1 if season is None else season)
+                        owners[own.id] = bangumi_id
+                elif official.id is not None:
+                    episodes[(True, slot_id)] = _official_facts(official, holder_id is None, active, asked)
+                elif active.id is None:
                     episodes[(True, slot_id)] = EpisodeFacts(None, None)
                 else:
-                    episodes[(True, slot_id)] = _facts(
-                        active_hash, active_downloaded, active_renamed_at,
-                        active_state, active_finished_at,
-                    )
+                    episodes[(True, slot_id)] = _facts(active, asked)
         for torrent_id in await LedgerRepository(self.session).pack_torrents(unslotted):
             grouped[owners[torrent_id]].pop((False, torrent_id), None)
         return {
-            bangumi_id: CardEpisodes(len(torrents[bangumi_id]), list(episodes.values()))
+            bangumi_id: CardEpisodes(len(torrents[bangumi_id]), list(episodes.values()), videos[bangumi_id])
             for bangumi_id, episodes in grouped.items()
         }
 
@@ -614,12 +754,11 @@ class TorrentRepository:
         return result.rowcount == 1
 
     async def mark_downloaded_by_attempt(self, torrent_id: int) -> bool:
-        """An inbox attempt of the torrent finished downloading: the row is
-        downloaded, so a refresh never sends it again, also when a crash
-        lost the refresh's own record of the submit. Only a row still
-        waiting for the downloader is written; a re-download the owner asks
-        for later starts a new attempt. Returns whether the row was
-        written."""
+        """An inbox attempt that spoke for the torrent (``row_of_attempt``)
+        finished downloading: the row is downloaded, so a refresh never sends
+        it again, also when a crash lost the refresh's own record of the
+        submit. Only a row still waiting for the downloader is written.
+        Returns whether the row was written."""
         stmt = (
             update(Torrent)
             .where(Torrent.id == torrent_id, self._waits_for_downloader())
@@ -890,19 +1029,53 @@ class TorrentRepository:
         await self.session.flush()
 
 
-def _facts(
-    torrent_hash: Optional[str],
-    downloaded: Optional[bool],
-    renamed_at: Optional[datetime],
-    newest_state: Optional[str],
-    newest_finished_at: Optional[datetime],
+def _row_columns(torrent, attempt) -> tuple:
+    """The columns of a ``_Row``."""
+    return (torrent.id, torrent.hash, torrent.downloaded, torrent.renamed_at,
+            attempt.id, attempt.state, attempt.finished_at, attempt.pikpak_task_id)
+
+
+def _facts(row: _Row, asked: dict[str, TrackedTorrent]) -> EpisodeFacts:
+    """An episode the ledger holds no official video of: what its torrent
+    and its newest attempt say. ``asked`` takes the attempt's task."""
+    key = row.hash.lower() if row.hash else None
+    if not row.before_the_ledger:
+        key = row.task_id
+        if key is not None:
+            asked[key] = TrackedTorrent(row.hash or "", "", task_id=key)
+    return EpisodeFacts(key, done_since(
+        downloaded=bool(row.downloaded),
+        renamed_at=row.renamed_at,
+        newest_state=AttemptState(row.state) if row.state is not None else None,
+        newest_finished_at=row.finished_at,
+    ))
+
+
+def _official_facts(
+    video: _Official, kept: bool, row: _Row, asked: dict[str, TrackedTorrent]
 ) -> EpisodeFacts:
-    return EpisodeFacts(
-        torrent_hash.lower() if torrent_hash else None,
-        done_since(
-            downloaded=bool(downloaded),
-            renamed_at=renamed_at,
-            newest_state=AttemptState(newest_state) if newest_state is not None else None,
-            newest_finished_at=newest_finished_at,
-        ),
-    )
+    """An episode whose official video the ledger holds: done since the
+    cloud last showed it, until a read shows it trashed or gone. ``row`` is
+    the torrent it came from. A scan sees it as the task whose root file it
+    is, else as the file itself in its Season folder; one from before the
+    ledger whose torrent was never sent again as the torrent's hash; a file
+    the owner ``kept`` (of no torrent) not at all. A later download of the
+    torrent that completed counts beside it (``newer``)."""
+    there = Seen(video.seen) not in _GONE
+    if kept:
+        return EpisodeFacts(None, KNOWN_LONG_AGO if there else None)
+    newer = None
+    if row.id is not None and row.downloaded and row.attempt_id != video.attempt_id and (
+            row.state is not None and AttemptState(row.state) is AttemptState.COMPLETE):
+        newer = _facts(row, asked)
+    if video.attempt_id is None and row.before_the_ledger:
+        key = row.hash.lower() if row.hash else None
+    else:
+        if video.task_id is not None and video.root_file_id == video.file_id:
+            tracked = TrackedTorrent(row.hash or "", "", task_id=video.task_id)
+        else:
+            tracked = TrackedTorrent(row.hash or "", "", file_id=video.file_id, folder_id=video.folder_id)
+        key = tracked.key
+        asked[key] = tracked
+    read_live = Seen(video.seen) is Seen.LIVE and video.seen_at is not None
+    return EpisodeFacts(key, (video.seen_at if read_live else KNOWN_LONG_AGO) if there else None, newer)

@@ -176,10 +176,26 @@ class TrackedTorrent:
 
     Callers build these from the rows they hold and pass them to the
     downloader, so a downloader never reads the database.
+
+    With PikPak a hash says nothing about whose a task is: a download from
+    the ledger is its attempt's ``task_id``, and an official video that is
+    not itself the task's root file is its ``file_id``, read in the folder
+    ``folder_id``. Only a torrent from before the ledger is still matched by
+    its hash, and never with a task in ``held_tasks`` (those of download
+    attempts of the hash).
     """
 
     hash: str
     save_path: str
+    task_id: str | None = None
+    file_id: str | None = None
+    folder_id: str | None = None
+    held_tasks: frozenset[str] = frozenset()
+
+    @property
+    def key(self) -> str:
+        """What the downloader answers it by (``get_hash_status_map``)."""
+        return self.file_id or self.task_id or self.hash.lower()
 
 
 def folder_key(path: str) -> str:

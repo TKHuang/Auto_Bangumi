@@ -3,3 +3,5 @@ backend/src/module/domain/op_kinds.py
 backend/src/module/domain/stop_record.py
 backend/src/module/services/bangumi_download.py
 backend/src/module/repositories/ledger.py
+backend/src/module/repositories/torrent.py
+backend/src/module/domain/ledger_states.py

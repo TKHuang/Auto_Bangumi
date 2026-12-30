@@ -1,13 +1,12 @@
 """The homepage card's X/Y over HTTP against ``serve.py --card-status``
 (``features/home-card-status.md``): the card exists to show PikPak errors at
-a glance, the moment the page opens, and to show a re-download at once. One
-card of three placed episodes (3/3). In order: the startup scan warmed the
-snapshot; a hung scan never holds up ``/get/all``; a scan that sees E02
-broken takes it away; a failed scan keeps that; the card disabled with its
-files, a scan, and enabled again still shows E02 broken at once; a
-re-download of E03 counts it out with no scan in between, a scan while it
-downloads again does not read it (not done), so its old task's error is
-never published, and the new download completing counts it again.
+a glance, the moment the page opens. One card of three placed episodes
+(3/3). In order: the startup scan warmed the snapshot; a hung scan never
+holds up ``/get/all``; a scan that sees E02 broken takes it away; a failed
+scan keeps that; the card disabled with its files, a scan, and enabled again
+still shows E02 broken at once; a re-download of E03 takes nothing away, for
+its video is in the library, until a scan sees that video broken; the new
+download completing counts E03 again.
 Writes one JSON line per request and check to OUT; prints PASS per case and
 exits non-zero on the first failure.
 
@@ -75,10 +74,10 @@ while request("GET", "/__verify/cloud")["scans"] < 1:
     assert time.monotonic() < deadline, "the startup scan never ran"
     time.sleep(0.05)
 warm = request("GET", "/__verify/cloud")
-assert warm["published"] == {e["hash"]: "completed" for e in episodes.values()}, warm
+assert warm["published"] == {e["task"]: "completed" for e in episodes.values()}, warm
 shown, _ = card()
 assert shown == (3, 3), shown
-passed("the cloud_status schedule ran at startup and published every done hash; the card reads 3/3", warm)
+passed("the cloud_status schedule ran at startup and published every done episode; the card reads 3/3", warm)
 
 cloud("hang")
 hung = cloud("scan")
@@ -96,7 +95,7 @@ while request("GET", "/__verify/cloud")["scans"] == hung["scans"]:
 
 request("POST", "/__verify/cloud/state/2/error")
 broken = cloud("scan")
-assert broken["published"][episodes[2]["hash"]] == "error", broken
+assert broken["published"][episodes[2]["task"]] == "error", broken
 shown, _ = card()
 assert shown == (2, 3), shown
 passed("a scan that sees E02's task in error takes it away: 2/3", broken)
@@ -124,27 +123,27 @@ passed("disabled with its files, a scan that asks nothing, enabled: E02's known 
        "at once, 2/3, with no downloader", idle)
 
 before = request("GET", "/__verify/cloud")
-e03 = episodes[3]["hash"]
+e03 = episodes[3]["task"]
 answer = request("POST", "/api/v1/bangumi/torrent/download", params={"torrent_id": episodes[3]["torrent"]})
 shown, _ = card()
-assert shown == (1, 3), shown
+assert shown == (2, 3), shown
 assert request("GET", "/__verify/cloud")["scans"] == before["scans"], "a scan ran in between"
-passed("Download on E03 counts it out at once, with no scan in between: 1/3", answer)
+passed("Download on E03, whose video is in the library, takes nothing away: still 2/3", answer)
 
 deadline = time.monotonic() + 10
 while not any(name == "submit" for name, _ in state()["writes"]):
     assert time.monotonic() < deadline, "the re-download was never sent"
     time.sleep(0.05)
 request("POST", "/__verify/cloud/state/3/error")
-unread = cloud("scan")
-assert unread["published"][e03] == "completed" and unread["seen_at"][e03] == before["seen_at"][e03], unread
+lost = cloud("scan")
+assert lost["published"][e03] == "error", lost
 shown, _ = card()
 assert shown == (1, 3), shown
 request("POST", "/__verify/cloud/finish/3")
 request("POST", "/__verify/recover/0")
 shown, _ = card()
 assert shown == (2, 3), shown
-passed("a scan while E03 downloads again does not read it, so its old task's error is never published; "
-       "its new download completes: 2/3", unread)
+passed("a scan that sees E03's video broken while it downloads again takes it away: 1/3; "
+       "its new download completes: 2/3", lost)
 
 print("ALL CARD STATUS API CHECKS PASSED", flush=True)

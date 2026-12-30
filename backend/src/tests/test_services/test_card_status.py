@@ -17,6 +17,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.domain.value_objects import TrackedTorrent
 from module.services import card_status
 from module.services.card_status import CloudStatus
 
@@ -44,7 +45,7 @@ def _fail(exc: Exception):
 async def test_a_finished_scan_is_published_with_the_time_it_started():
     status = CloudStatus(clock=_clock(T1))
 
-    assert await status.refresh(["ABC"], _answer({"ABC": "error"}))
+    assert await status.refresh(["abc"], _answer({"abc": "error"}))
 
     assert status.snapshot == {"abc": CloudObservation("error", T1)}
     assert status.last_error is None
@@ -137,7 +138,7 @@ async def test_a_scan_of_some_hashes_keeps_what_earlier_scans_saw_of_the_others(
     }
 
 
-async def test_done_hashes_follow_the_database_not_the_last_scan(db_session, monkeypatch):
+async def test_what_a_scan_asks_follows_the_database_not_the_last_scan(db_session, monkeypatch):
     """A done episode the last scan took away is scanned again, so it comes
     back once the cloud is fixed; a disabled card, an episode not done and
     a re-download are never scanned."""
@@ -156,10 +157,13 @@ async def test_done_hashes_follow_the_database_not_the_last_scan(db_session, mon
     ])
     await db_session.flush()
     db_session.add(DownloadAttempt(torrent_id=2, info_hash="b" * 40, account_key="pikpak:a",
-                                   state=AttemptState.COMPLETE, finished_at=T1))
+                                   state=AttemptState.COMPLETE, finished_at=T1, pikpak_task_id="VOb"))
     await db_session.commit()
     status = CloudStatus(clock=_clock(T2))
     await status.refresh(["a" * 40], _answer({"a" * 40: "error"}))
     monkeypatch.setattr(card_status, "CLOUD_STATUS", status)
 
-    assert await card_status.done_hashes(db_session) == ["a" * 40, "b" * 40]
+    assert await card_status.done_downloads(db_session) == {
+        "a" * 40: TrackedTorrent("a" * 40, ""),
+        "VOb": TrackedTorrent("b" * 40, "", task_id="VOb"),
+    }

@@ -940,29 +940,24 @@ class LedgerExecutor:
         """Inside the turn that ends an op: the attempt's torrent is renamed
         once no PLACE or REPLACE of the attempt is unfinished, no video of
         it is left in the inbox and one of its files is in the library (an
-        attempt the owner rejected whole never is). An op that put nothing
-        there (a REJECT, a rollback: not ``placed_by_op``) only ends the
-        wait of the ops before it: it leaves a torrent already renamed, or
-        one downloaded again since, as it is."""
-        attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
-        if attempt is None or attempt.torrent_id is None or await self.repo.placing_unfinished(attempt_id):
+        attempt the owner rejected whole never is). A torrent queued or
+        downloaded again since is left as it is, whatever the op did
+        (``TorrentRepository.row_of_attempt``). An op that put nothing there
+        (a REJECT, a rollback: not ``placed_by_op``) only ends the wait of
+        the ops before it: it leaves a torrent already renamed as it is."""
+        torrents = TorrentRepository(self.session)
+        torrent = await torrents.row_of_attempt(attempt_id)
+        if torrent is None or await self.repo.placing_unfinished(attempt_id):
             return
         files = await self.repo.files_of_attempt(attempt_id)
         if any(FileKind(f.kind) in (FileKind.VIDEO, FileKind.UNKNOWN) and Placement(f.placement) is Placement.INBOX
                for f in files):
             return
-        torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
-        if torrent is None:
+        if not placed_by_op and torrent.renamed_at is not None:
             return
-        if not placed_by_op:
-            newest = (await self.repo.newest_attempts([torrent.id]))[torrent.id]
-            again = not torrent.downloaded or (newest.id != attempt_id and AttemptState(newest.state) not in (
-                AttemptState.FAILED, AttemptState.ABANDONED))
-            if again or torrent.renamed_at is not None:
-                return
         placed = sum(Placement(f.placement) in (Placement.OFFICIAL, Placement.SHELF) for f in files)
         if placed:
-            await TorrentRepository(self.session).mark_renamed(attempt.torrent_id, placed)
+            await torrents.mark_renamed(torrent.id, placed)
 
     async def _guard_official(self, op_id: int, steps: list[Step], files: Mapping[int, _File]) -> Optional[_Outcome]:
         """Before the op's first move and before the official video goes to

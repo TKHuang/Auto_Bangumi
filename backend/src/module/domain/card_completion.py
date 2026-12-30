@@ -2,7 +2,9 @@
 
 The database decides done; the last downloader scan may only take a done
 episode away, and only for a break it saw after the database learned the
-episode was there. Pure data: no session, no network.
+episode was there. With PikPak the episode is there while the official video
+the ledger holds is: a download of it that runs or failed takes nothing
+away. Pure data: no session, no network.
 """
 
 from __future__ import annotations
@@ -30,26 +32,31 @@ KNOWN_LONG_AGO = datetime.min
 class EpisodeFacts:
     """What the database says of one episode of a card."""
 
-    hash: str | None
-    """Lowercase hash of the torrent that stands for it; None for a kept file
-    or a slot with no active release."""
+    key: str | None
+    """What the downloader answers it by (``TrackedTorrent.key``); None when
+    no scan may take it away: a kept file, a slot with no active release, a
+    video none of the downloader's tasks is known to be of."""
     done_since: datetime | None
     """Naive UTC time the database learned the episode is there; None when
     it is not."""
+    newer: EpisodeFacts | None = None
+    """A later download of the same torrent that is complete and not placed
+    yet: the episode is there while either is."""
 
 
 @dataclass(frozen=True)
 class CloudObservation:
-    """What the last scan that read one hash saw of it."""
+    """What the last scan that read one key saw of it."""
 
     state: str
-    """The downloader's state of the hash."""
+    """The downloader's state of it."""
     started_at: datetime
     """Naive UTC, when that scan started, before it read anything."""
 
 
 CloudSnapshot = Mapping[str, CloudObservation]
-"""Lowercase hash -> what the last scan that read it saw."""
+"""``EpisodeFacts.key`` -> what the last scan that read it saw. The keys are
+exact: PikPak's IDs differ by case."""
 
 
 def after_scan(
@@ -58,17 +65,17 @@ def after_scan(
     states: Mapping[str, str],
     started_at: datetime,
 ) -> CloudSnapshot:
-    """The snapshot once a scan of the hashes ``scanned``, started at
-    ``started_at``, read ``states``. A scanned hash becomes what this scan saw,
-    or nothing when the downloader holds no task of it. Every other hash
+    """The snapshot once a scan of the keys ``scanned``, started at
+    ``started_at``, read ``states``. A scanned key becomes what this scan saw,
+    or nothing when the downloader holds no task of it. Every other key
     keeps what an earlier scan saw, with that scan's time: a card disabled
     for a while is not scanned, and its known error must still be on it
-    when it comes back. A state of a hash outside ``scanned`` is ignored:
-    PikPak reports every task, but resolves files only for the hashes asked."""
-    asked = {h.lower() for h in scanned}
-    read = {h.lower(): s for h, s in states.items()}
-    kept = {h: seen for h, seen in snapshot.items() if h not in asked}
-    fresh = {h: CloudObservation(read[h], started_at) for h in asked if h in read}
+    when it comes back. A state of a key outside ``scanned`` is ignored:
+    PikPak reports the hash of every task, but resolves files only for the
+    torrents asked."""
+    asked = set(scanned)
+    kept = {key: seen for key, seen in snapshot.items() if key not in asked}
+    fresh = {key: CloudObservation(states[key], started_at) for key in asked if key in states}
     return MappingProxyType(kept | fresh)
 
 
@@ -100,10 +107,12 @@ def done_since(
 
 def shows_done(episode: EpisodeFacts, snapshot: CloudSnapshot) -> bool:
     """The database decides done; a scan newer than that fact may only take
-    it away, when it saw the episode's hash broken."""
+    it away, when it saw the episode's key broken."""
+    if episode.newer is not None and shows_done(episode.newer, snapshot):
+        return True
     if episode.done_since is None:
         return False
-    seen = snapshot.get(episode.hash) if episode.hash is not None else None
+    seen = snapshot.get(episode.key) if episode.key is not None else None
     if seen is None or seen.started_at <= episode.done_since:
         return True
     return seen.state not in CLOUD_BROKEN_STATES

@@ -7,22 +7,23 @@ description: "Model-check (TLA+) whether the homepage card counts one episode do
 
 The rules in plain words and the tests that enforce them are in `docs/agents/card-status.md`.
 
-Every config but `CardStatus.cfg` is a design the code must not return to. Two are not explained in the model:
+`CardStatus.cfg` is PikPak and `Qbittorrent.cfg` qBittorrent. Every other config is a design the code must not return to. Those the model does not explain:
 
-- `CloudUpgrades.cfg`: the snapshot may add a done episode. PikPak keeps the old `completed` task of a re-downloaded hash, so the episode stays counted while it downloads again.
+- `NewestOnly.cfg` (`OfficialFirst = FALSE`): the card reads the torrent's newest download only. A failed re-download hides an episode whose video is in the library.
+- `CloudUpgrades.cfg`: the snapshot may add a done episode. One whose first download broke and is queued again stays counted from an old scan.
 - `DropUnscanned.cfg`: a scan replaces the whole snapshot. Disable a card with a known error, let a scan run, enable it, and it reads all done.
 
 ## Keeping the model true
 
-- Compare the scan's `started_at` with `done_since`; do not add a `forget(hash)` to the writers instead.
+- Compare the scan's `started_at` with `done_since`; do not add a `forget(key)` to the writers instead.
 - Look for any new `except` that turns a downloader failure into an empty map.
 - A rule that newly fails is a bug until shown otherwise.
 
 ## Not covered
 
-- More than one episode (one hash), or more than three clock ticks.
+- More than one episode, more than two downloads of it, or more than two clock ticks (three with one download).
 - `Shown` is the count the card has when enabled; a disabled card shows none.
 - When the ledger tick makes the database's `Complete`: it may happen at any step.
 - The Torrents window.
-- How the database counts an episode (slots, retired and held releases, a kept file).
+- How the database counts an episode (slots, retired and held releases, a kept file, a video from before the ledger), and that a video from a folder is asked for by its file ID.
 - The scan's timeout length and the WebUI's polling.

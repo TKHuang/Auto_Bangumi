@@ -45,7 +45,7 @@
    With IsPack the row is a collection (domain/collection.py). Once the owner
    asked for it (Queue: TorrentState.QUEUED) and with HoldsRefusedPack, a send
    PikPak refuses (a throttle too, which otherwise waits "stuck") fails the
-   attempt and keeps the row downloaded (InboxService._hold_asked): no dispatch
+   attempt and keeps the row downloaded (InboxService._fail_unsent): no dispatch
    or recovery sends it again; only the owner's next Queue does. A refused row
    of a collection the owner never asked for waits like any other.
    Recovery (recover_submitting, from the rename job's ledger tick), on a

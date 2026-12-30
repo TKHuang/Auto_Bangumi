@@ -61,6 +61,7 @@ declare global {
   const cardsShown: typeof import('../../src/utils/stale-view').cardsShown
   const chai: typeof import('vitest').chai
   const choiceLines: typeof import('../../src/utils/ledger').choiceLines
+  const codeText: typeof import('../../src/utils/ledger').codeText
   const computed: typeof import('vue').computed
   const conflictKey: typeof import('../../src/utils/conflict-batch').conflictKey
   const copyText: typeof import('../../src/utils/mikan').copyText

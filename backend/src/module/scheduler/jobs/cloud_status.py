@@ -11,19 +11,17 @@ from __future__ import annotations
 
 from module.conf import settings
 from module.database.engine import AsyncSessionLocal
-from module.repositories.torrent import TorrentRepository
 from module.services import card_status
 from module.services.downloader import create_downloader
 
 
 async def cloud_status_job() -> None:
     """Scan the downloader for the done episodes of the cards. With none,
-    the downloader is not asked, and every hash keeps what an earlier scan
+    the downloader is not asked, and every key keeps what an earlier scan
     saw of it."""
     async with AsyncSessionLocal() as session:
-        hashes = await card_status.done_hashes(session)
-        tracked = await TorrentRepository(session).tracked_by_hashes(hashes)
-    if not hashes:
+        tracked = await card_status.done_downloads(session)
+    if not tracked:
         return
     downloader = create_downloader(settings)
-    await card_status.CLOUD_STATUS.refresh(hashes, lambda: downloader.get_hash_status_map(tracked))
+    await card_status.CLOUD_STATUS.refresh(tracked, lambda: downloader.get_hash_status_map(list(tracked.values())))

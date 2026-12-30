@@ -45,8 +45,8 @@ pass, which takes the kept files; ``/__verify/kept-trash/<n>`` and
 3/3) and starts the scheduler with the app's own schedules
 (``program._add_all_schedules``; every job but ``cloud_status`` idles), so
 the cards' scan warms up at once. The general downloader answers the scan
-from ``/__verify/cloud/...``: ``state/<n>/<state>`` (E<n>'s hash),
-``answer``, ``hang`` (the scan waits until ``release``), ``fail`` (it
+from ``/__verify/cloud/...``: ``state/<n>/<state>`` (E<n>'s last finished
+task), ``answer``, ``hang`` (the scan waits until ``release``), ``fail`` (it
 raises), and ``scan`` (wakes ``cloud_status`` and waits for that run).
 ``/__verify/cloud/finish/<n>`` finishes the live download of E<n> in the
 drive; ``/__verify/recover/0`` then completes it.
@@ -148,11 +148,12 @@ class FakeDownloader:
         return dict(cloud["states"])
 
     async def torrents_info(self, tracked, status_filter=None):
-        """The Torrents list of a card: each tracked hash in its cloud state."""
+        """The Torrents list of a card: each tracked task in its cloud state."""
         factory_events.append({"event": "torrents_info", "count": len(tracked)})
         states = cloud["states"]
-        return [SimpleNamespace(hash=t.hash, state=states[t.hash], progress=1.0 if states[t.hash] == "completed"
-                                else 0) for t in tracked if t.hash in states]
+        return [SimpleNamespace(key=t.key, hash=t.hash, state=states[t.key],
+                                progress=1.0 if states[t.key] == "completed" else 0)
+                for t in tracked if t.key in states]
 
     def __getattr__(self, name):
         raise AssertionError(f"unexpected use of the general downloader: {name}")
@@ -401,9 +402,10 @@ async def card(session, lib):
         await lib.tidy_attempt(later)
         rows.append((torrent, later))
     for number, (torrent, attempt) in enumerate(rows, start=1):
+        task = (await lib.attempt(attempt)).pikpak_task_id
         episodes[number] = {"torrent": torrent.id, "hash": torrent.hash, "bangumi": first.bangumi_id,
-                            "name": torrent.name, "attempt": attempt}
-        cloud["states"][torrent.hash] = "completed"
+                            "name": torrent.name, "attempt": attempt, "task": task}
+        cloud["states"][task] = "completed"
     send_through(lib)
 
     async def idle():
@@ -530,7 +532,7 @@ async def cloud_state():
 
 @app.post("/__verify/cloud/state/{number}/{state}")
 async def cloud_set(number: int, state: str):
-    cloud["states"][episodes[number]["hash"]] = state
+    cloud["states"][episodes[number]["task"]] = state
     return _cloud_now()
 
 
@@ -542,6 +544,8 @@ async def cloud_finish(number: int):
         if attempt is None or attempt.pikpak_task_id is None:
             raise HTTPException(409, "no live download with a task")
         drive.finish_task(attempt.pikpak_task_id, {episodes[number]["name"]: (710, MKV)})
+        episodes[number]["task"] = attempt.pikpak_task_id
+        cloud["states"][attempt.pikpak_task_id] = "completed"
         return {"attempt": attempt.id}
 
 

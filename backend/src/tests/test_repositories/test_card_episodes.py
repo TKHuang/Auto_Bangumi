@@ -62,16 +62,16 @@ async def test_done_since_is_the_rename_else_the_newest_complete_attempt(db_sess
     ])
     await db_session.flush()
     db_session.add_all([
-        _attempt(1, AttemptState.COMPLETE, T0 + timedelta(hours=1)),
-        _attempt(2, AttemptState.COMPLETE, T0 + timedelta(hours=2)),
-        _attempt(3, AttemptState.COMPLETE),
+        _attempt(1, AttemptState.COMPLETE, T0 + timedelta(hours=1), pikpak_task_id="VO1"),
+        _attempt(2, AttemptState.COMPLETE, T0 + timedelta(hours=2), pikpak_task_id="VO2"),
+        _attempt(3, AttemptState.COMPLETE, pikpak_task_id="VO3"),
     ])
     await db_session.commit()
 
     assert await _episodes(db_session) == [
-        EpisodeFacts(_hash(1), T0),
-        EpisodeFacts(_hash(2), T0 + timedelta(hours=2)),
-        EpisodeFacts(_hash(3), KNOWN_LONG_AGO),
+        EpisodeFacts("VO1", T0),
+        EpisodeFacts("VO2", T0 + timedelta(hours=2)),
+        EpisodeFacts("VO3", KNOWN_LONG_AGO),
     ]
 
 

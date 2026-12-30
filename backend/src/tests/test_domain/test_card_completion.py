@@ -131,7 +131,7 @@ def test_a_hash_left_out_of_a_scan_keeps_what_an_earlier_scan_saw():
 def test_a_hash_read_again_is_what_that_scan_saw():
     broken = after_scan({}, [HASH], {HASH: "missing"}, SEEN)
 
-    healthy = after_scan(broken, [HASH.upper()], {HASH.upper(): "completed"}, LATER)
+    healthy = after_scan(broken, [HASH], {HASH: "completed"}, LATER)
     gone = after_scan(broken, [HASH], {}, LATER)
 
     assert healthy == {HASH: CloudObservation("completed", LATER)}

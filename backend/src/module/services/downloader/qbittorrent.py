@@ -358,7 +358,7 @@ class QBittorrentDownloader:
             self._client.torrents_info,
             category=category,
         )
-        return {str(torrent["hash"]): str(torrent.get("state", "unknown")) for torrent in torrents}
+        return {str(torrent["hash"]).lower(): str(torrent.get("state", "unknown")) for torrent in torrents}
 
     # qBittorrent removes a file only with its torrent, and knows only the
     # files of its torrents. So a file is one single-file torrent: its id is

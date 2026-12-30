@@ -1,5 +1,10 @@
 """PikPak offline download tasks: the cached task list, task hashes, task states,
-and the cloud files each task resolves to."""
+and the cloud files each task resolves to.
+
+A task a download attempt holds is found by its ID and read by the ID of its
+root file (``held_task_state``). Matching by hash, and finding files by path
+and name (``resolve_task_files``), is only for downloads from before the
+ledger."""
 
 from __future__ import annotations
 
@@ -8,8 +13,10 @@ import re
 import time
 from typing import Any
 
+from ....domain.ledger_states import Seen
 from ....domain.parser.episode import episode_key_for_name
 from ....domain.value_objects import MEDIA_EXTENSIONS, SUBTITLE_EXTENSIONS
+from ..cloud_drive import CloudDrive
 from ..interface import TorrentFile
 from .cloud_fs import CloudFs
 from .session import PikPakSession
@@ -176,6 +183,31 @@ def _filter_root_files_for_task(
     return matched
 
 
+def _root_deleted(task: dict[str, Any]) -> bool:
+    """Whether the task finished and PikPak says its root file is gone since."""
+    return (task.get("params", {}).get("error_detail", "") == "task_file_deleted"
+            and task.get("progress", 0) in (100, 1.0))
+
+
+async def file_state(drive: CloudDrive, file_id: str) -> str | None:
+    """``completed`` while the file is in the drive, ``missing`` once it reads
+    trashed or gone, None when the read does not say."""
+    seen = (await drive.stat(file_id)).seen
+    if seen is Seen.NOT_VISIBLE:
+        return None
+    return "completed" if seen is Seen.LIVE else "missing"
+
+
+async def held_task_state(drive: CloudDrive, task: dict[str, Any]) -> str | None:
+    """The state of a task a download attempt holds: its phase, or for a
+    finished one whose root file PikPak calls deleted, what a read of that
+    file by its ID shows (None: the read does not say)."""
+    state = PHASE_STATE_MAP.get(task.get("phase", ""), "unknown")
+    if state == "error" and _root_deleted(task):
+        return await file_state(drive, task["file_id"]) if task.get("file_id") else "missing"
+    return state
+
+
 def normalize_task_state(
     task: dict[str, Any],
     state: str,
@@ -188,16 +220,8 @@ def normalize_task_state(
     if state == "completed" and not files:
         return "missing"
 
-    if state == "error":
-        error_detail = task.get("params", {}).get("error_detail", "")
-        progress = task.get("progress", 0)
-        progress_complete = progress == 100 or progress == 1.0
-        if (
-            error_detail == "task_file_deleted"
-            and progress_complete
-            and files
-        ):
-            return "completed"
+    if state == "error" and _root_deleted(task) and files:
+        return "completed"
 
     return state
 
@@ -224,34 +248,30 @@ async def resolve_task_files(
     if state == "completed":
         return await _resolve_completed_task_files(fs, task, save_path, raise_on_error)
 
-    if state == "error":
-        error_detail = task.get("params", {}).get("error_detail", "")
-        progress = task.get("progress", 0)
-        progress_complete = progress == 100 or progress == 1.0
-        if error_detail == "task_file_deleted" and progress_complete:
-            # After collection rename, PikPak's task may go stale because
-            # its original folder/file_id disappeared, while the moved files
-            # still exist in the save_path root.
-            root_files = await fs.list_direct_files_in_folder(save_path, raise_on_error)
-            if _task_represents_single_file(task):
-                matched_root_files = _filter_root_files_for_task(task, root_files)
-                if matched_root_files:
-                    return matched_root_files
-                return []
-            if root_files:
-                return root_files
-            if task_file_name:
-                collection_path = f"{save_path}/{task_file_name}"
-                raw_files = await fs.list_files_in_folder(collection_path, raise_on_error)
-                return [
-                    TorrentFile(
-                        name=f"{task_file_name}/{f.name}",
-                        size=f.size,
-                        path=f"{task_file_name}/{f.path}",
-                    )
-                    for f in raw_files
-                ]
-            return await fs.list_files_in_folder(save_path, raise_on_error)
+    if state == "error" and _root_deleted(task):
+        # After collection rename, PikPak's task may go stale because
+        # its original folder/file_id disappeared, while the moved files
+        # still exist in the save_path root.
+        root_files = await fs.list_direct_files_in_folder(save_path, raise_on_error)
+        if _task_represents_single_file(task):
+            matched_root_files = _filter_root_files_for_task(task, root_files)
+            if matched_root_files:
+                return matched_root_files
+            return []
+        if root_files:
+            return root_files
+        if task_file_name:
+            collection_path = f"{save_path}/{task_file_name}"
+            raw_files = await fs.list_files_in_folder(collection_path, raise_on_error)
+            return [
+                TorrentFile(
+                    name=f"{task_file_name}/{f.name}",
+                    size=f.size,
+                    path=f"{task_file_name}/{f.path}",
+                )
+                for f in raw_files
+            ]
+        return await fs.list_files_in_folder(save_path, raise_on_error)
 
     return []
 

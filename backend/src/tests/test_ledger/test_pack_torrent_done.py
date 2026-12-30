@@ -166,10 +166,11 @@ async def test_a_pack_rejected_whole_is_never_done(season):
     assert await season.done() is None
 
 
-@pytest.mark.parametrize("newer,count", [
-    (None, None), (AttemptState.DOWNLOADING, None), (AttemptState.COMPLETE, None), (AttemptState.ABANDONED, 3)])
-async def test_a_reject_never_marks_a_pack_that_is_downloaded_again(season, newer, count):
-    """``newer``: the later download's state, None while it is only queued."""
+@pytest.mark.parametrize("newer", [
+    None, AttemptState.DOWNLOADING, AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.ABANDONED])
+async def test_a_reject_never_marks_a_pack_that_is_downloaded_again(season, newer):
+    """``newer``: the later download's state, None while it is only queued.
+    One that failed or was given up is still the one the torrent is about."""
     await season.begin()
     await season.replace_all_but(2)
     torrent = await season.torrent_row(season.torrent_id)
@@ -180,4 +181,4 @@ async def test_a_reject_never_marks_a_pack_that_is_downloaded_again(season, newe
                                            info_hash=first.info_hash, state=newer))
     await season.session.commit()
     assert (await season.answer("reject", 2)).result is Result.DONE
-    assert await season.done() == count
+    assert await season.done() is None

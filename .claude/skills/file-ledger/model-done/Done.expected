@@ -3,7 +3,8 @@ DoneMeansEnded pass
 CountIsPlaced pass
 NeverLeftUndone pass
 RejectedWholeNeverDone pass
-NoMarkOverDownloadAgain pass
+OldDownloadNeverMarksIt pass
 NeverDone fail
 NeverDoneAfterReject fail
 NeverDoneAfterLost fail
+NeverPlacedAfterDownloadAgain fail

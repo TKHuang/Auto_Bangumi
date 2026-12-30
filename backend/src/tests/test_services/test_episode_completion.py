@@ -97,7 +97,7 @@ async def _cards(session, status: dict[str, str]):
     cards = await bangumi_api.get_all_data(session=session)
     counts = {b.id: (b.torrent_count, b.episode_count) for b in cards}
     completed = {b.id: b.completed_count for b in cards if b.completed_count is not None}
-    return counts, completed, set(await card_status.done_hashes(session))
+    return counts, completed, set(await card_status.done_downloads(session))
 
 
 async def test_switched_movie_shows_one_of_one(db_session):

@@ -1,9 +1,10 @@
 """The card exists to show PikPak errors at a glance and to show the owner's
 re-download at once: the moment POST /bangumi/torrent/download commits, the
 card counts one episode less, with no scan in between, until the new
-download completes; an old task the downloader still holds never keeps the
-episode counted (``.claude/skills/card-status``: ``RedownloadShowsAtOnce``,
-``NeverUpgrades``, ``NoStaleTakeaway``)."""
+download completes, unless the library still has the episode's official video
+(``tests/test_ledger/test_download_identity.py``); an old task the downloader
+still holds never keeps the episode counted (``.claude/skills/card-status``:
+``RedownloadShowsAtOnce``, ``NeverUpgrades``, ``NoStaleTakeaway``)."""
 
 from __future__ import annotations
 
@@ -56,8 +57,8 @@ class TestPikPak:
     async def test_the_card_drops_the_episode_at_once_and_an_old_task_never_keeps_it(self, world):  # noqa: F811
         td, client = world
         torrent = await td.torrent(EP, length=700)
-        await td.tidy_attempt(await td.complete(torrent, {EP: VIDEO}))
-        await _answer({torrent.hash: "completed"})
+        old = await td.attempt(await td.complete(torrent, {EP: VIDEO}))
+        await _answer({old.pikpak_task_id: "completed"})
         assert await _completed(client, torrent.bangumi_id) == 1
 
         assert (await redownload(client, torrent.id)).status_code == 200
@@ -66,7 +67,7 @@ class TestPikPak:
         await settled()
         assert (await td.torrent_row(torrent.id)).downloaded
         assert [a.state for a in await td.attempts()][-1] is AttemptState.DOWNLOADING
-        await _answer({torrent.hash: "completed"})
+        await _answer({old.pikpak_task_id: "completed"})
         assert await _completed(client, torrent.bangumi_id) == 0
 
     async def test_the_new_download_completing_counts_again_over_a_stale_error(self, world):  # noqa: F811
@@ -75,8 +76,9 @@ class TestPikPak:
         so the card counts it again before any new scan."""
         td, client = world
         torrent = await td.torrent(EP, length=700)
-        await td.tidy_attempt(await td.complete(torrent, {EP: VIDEO}))
-        await _answer({torrent.hash: "error"})
+        old = await td.attempt(await td.complete(torrent, {EP: VIDEO}))
+        await td.tidy_attempt(old.id)
+        await _answer({old.pikpak_task_id: "error"})
         assert await _completed(client, torrent.bangumi_id) == 0
 
         assert (await redownload(client, torrent.id)).status_code == 200
@@ -87,7 +89,8 @@ class TestPikPak:
         td.drive.finish_task(live.pikpak_task_id, {EP: VIDEO})
         assert await td.call("advance", live.id) is AttemptState.COMPLETE
 
-        assert {h: seen.state for h, seen in card_status.CLOUD_STATUS.snapshot.items()} == {torrent.hash: "error"}
+        assert {k: seen.state for k, seen in card_status.CLOUD_STATUS.snapshot.items()} == {
+            old.pikpak_task_id: "error"}
         assert await _completed(client, torrent.bangumi_id) == 1
 
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -35,6 +34,7 @@ from module.scheduler.jobs import rename, rss_refresh
 from module.services import torrent_status
 from module.services.attempt_note import WITHDRAWN, InventoryNote
 from module.services.bangumi_rules import disable_rule
+from module.services.downloader.interface import TorrentInfo
 from module.services.inbox import TASK_GONE_PATIENCE, InboxService
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.test_ledger.test_u4_fix1 import refuse_next_submit
@@ -42,6 +42,13 @@ from tests.tidy_helpers import SEASON, Tidier
 
 EP = "[Fixture] Show - 01.mkv"
 VIDEO = (700, "video/x-matroska")
+
+
+def task_info(torrent, state: str, *, progress: float = 0.0, task_id: str | None = None) -> TorrentInfo:
+    """What the task list says of the task ``task_id``, or without one of a
+    task from before the ledger, matched by its hash."""
+    return TorrentInfo(hash=torrent.hash, name="", state=state, progress=progress, save_path="", size=0, files=[],
+                       task_id=task_id)
 
 
 def sends(td) -> list:
@@ -462,8 +469,8 @@ class TestTheTorrentsListSaysQueued:
     async def test_a_queued_row_reads_queued_not_its_old_task_until_it_is_sent(self, world, monkeypatch):
         td, client = world
         torrent = await td.torrent(EP, length=700)
-        old_task = SimpleNamespace(hash=torrent.hash, state="error", progress=0.0)
-        downloader = MagicMock(torrents_info=AsyncMock(return_value=[old_task]))
+        listing = [task_info(torrent, "error")]
+        downloader = MagicMock(torrents_info=AsyncMock(return_value=listing))
         monkeypatch.setattr(torrent_status, "create_downloader", lambda _: downloader)
         entered, release = pause_first_inbox_submit(monkeypatch)
 
@@ -480,7 +487,8 @@ class TestTheTorrentsListSaysQueued:
 
         release.set()
         await settled()
-        old_task.state = "running"
+        (attempt,) = await td.attempts()
+        listing.append(task_info(torrent, "running", task_id=attempt.pikpak_task_id))
         sent = await listed()
         assert (sent["status"], sent["downloaded"]) == ("running", True)
 
@@ -553,7 +561,7 @@ class TestTheSendGuardsHold:
 
 def stale_vendor_listing(monkeypatch, *torrents) -> None:
     """The task list still shows an old ``error`` task of each hash."""
-    old = [SimpleNamespace(hash=t.hash, state="error", progress=0.0) for t in torrents]
+    old = [task_info(t, "error") for t in torrents]
     downloader = MagicMock(torrents_info=AsyncMock(return_value=old))
     monkeypatch.setattr(torrent_status, "create_downloader", lambda _: downloader)
 
@@ -608,8 +616,7 @@ class TestTheTorrentsListNeverSaysMissingWhileARedownloadRuns:
     async def test_an_old_broken_task_of_the_hash_never_hides_a_running_redownload(self, world, monkeypatch, old):
         td, client = world
         torrent = await td.torrent(EP, length=700)
-        listing = MagicMock(torrents_info=AsyncMock(
-            return_value=[SimpleNamespace(hash=torrent.hash, state=old, progress=0.0)]))
+        listing = MagicMock(torrents_info=AsyncMock(return_value=[task_info(torrent, old)]))
         monkeypatch.setattr(torrent_status, "create_downloader", lambda _: listing)
 
         await queue(client, torrent.id)
@@ -620,12 +627,12 @@ class TestTheTorrentsListNeverSaysMissingWhileARedownloadRuns:
     async def test_a_running_task_the_list_shows_reads_as_the_cloud_says(self, world, monkeypatch):
         td, client = world
         torrent = await td.torrent(EP, length=700)
-        listing = MagicMock(torrents_info=AsyncMock(
-            return_value=[SimpleNamespace(hash=torrent.hash, state="completed", progress=1.0)]))
-        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: listing)
-
         await queue(client, torrent.id)
         await settled()
+        (attempt,) = await td.attempts()
+        listing = MagicMock(torrents_info=AsyncMock(
+            return_value=[task_info(torrent, "completed", progress=1.0, task_id=attempt.pikpak_task_id)]))
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: listing)
 
         row = await listed_row(client, torrent)
         assert (row["status"], row["progress"]) == ("completed", 1.0)

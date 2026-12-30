@@ -1,6 +1,9 @@
 TypeOK pass
+PlayableNeverHidden pass
 RedownloadShowsAtOnce pass
 NeverUpgrades pass
 NoStaleTakeaway pass
+BreakReachesTheCard pass
 BreakStaysShown pass
 NeverHidden fail
+NeverCountedOverARedownload fail

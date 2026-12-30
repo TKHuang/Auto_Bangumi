@@ -147,6 +147,16 @@ LIVE_ATTEMPT_STATES: frozenset[AttemptState] = frozenset(
     {AttemptState.SUBMITTING, AttemptState.DOWNLOADING, AttemptState.INVENTORYING}
 )
 
+
+def speaks_for_row(state: AttemptState, *, newest: bool, downloaded: bool) -> bool:
+    """Whether a download attempt in ``state`` still says what became of its
+    torrent: from its send until the torrent is queued again (``downloaded``
+    false) or has a newer attempt (not ``newest``). A torrent with a live
+    attempt is never queued again, so a live one whose torrent is not marked
+    downloaded only lost the record of its send."""
+    return newest and (downloaded or state in LIVE_ATTEMPT_STATES)
+
+
 ATTEMPT_NEXT: dict[AttemptState, frozenset[AttemptState]] = {
     AttemptState.LEGACY: frozenset({AttemptState.ABANDONED}),
     AttemptState.SUBMITTING: frozenset({AttemptState.DOWNLOADING, AttemptState.FAILED}),

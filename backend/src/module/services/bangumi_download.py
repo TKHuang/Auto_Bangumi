@@ -10,7 +10,7 @@ from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
 from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.torrent import Torrent, TorrentState
+from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
@@ -186,7 +186,9 @@ def _live_message(name: str, attempt_id: int, state: AttemptState) -> tuple[str,
 
 
 async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> str | None:
-    """Inside a turn: the row waits to be sent again. None once it does;
+    """Inside a turn, no attempt of the torrent live: the row waits to be
+    sent again, and from then on no download of it so far writes on it
+    (``TorrentRepository.row_of_attempt``). None once it does;
     ``filtered`` (its bangumi's filter excludes it, nothing written) or
     ``unsendable`` (the refresh's dispatch would never send it: the caller
     rolls the turn back). The row is marked as asked for by the owner: a
@@ -199,6 +201,9 @@ async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangu
     torrent.downloaded = False
     torrent.renamed_at = None
     torrent.renamed_file_count = None
+    torrent.rename_status = RenameStatus.PENDING
+    torrent.rename_conflict_target = None
+    torrent.rename_error = None
     await session.flush()
     if await TorrentRepository(session).sendable_with_owner(torrent.id) is None:
         return "unsendable"

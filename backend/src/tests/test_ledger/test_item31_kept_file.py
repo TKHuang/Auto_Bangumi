@@ -373,7 +373,7 @@ class TestSeries105:
         card = (await TorrentRepository(lib.session).card_episodes([first.bangumi_id]))[first.bangumi_id]
         assert card.torrents == 10 and len(card.episodes) == 10
         assert card.episodes.count(EpisodeFacts(None, KNOWN_LONG_AGO)) == 9
-        assert [e.hash is not None for e in card.episodes].count(True) == 1
+        assert [e.key is not None for e in card.episodes].count(True) == 1
         await lib.session.commit()
 
         lib.drive.calls.clear()

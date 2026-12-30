@@ -16,8 +16,10 @@ from module.concurrency.mutation import downloader_read
 from ....conf import settings
 from ....domain.value_objects import TrackedTorrent
 from ....network.proxy import proxy_url
+from ..cloud_drive import DriveError
 from ..interface import TorrentInfo
 from .cloud_fs import CloudFs
+from .drive import PikPakDrive, pikpak_account_key
 from .session import (
     PikPakSession,
     pikpak_retry_async,
@@ -25,6 +27,8 @@ from .session import (
 from .tasks import (
     PHASE_STATE_MAP,
     OfflineTasks,
+    file_state,
+    held_task_state,
     normalize_task_state,
     outranks,
     resolve_task_files,
@@ -56,6 +60,7 @@ class PikPakDownloader:
         self._client = self._session.client
         self._fs = CloudFs(self._client)
         self._tasks = OfflineTasks(self._session)
+        self._drive = PikPakDrive(self._session, pikpak_account_key(username))
 
     @pikpak_retry_async(max_retries=3, initial_delay=10.0)
     async def auth(self) -> bool:
@@ -110,7 +115,14 @@ class PikPakDownloader:
 
     @staticmethod
     def _by_hash(tracked: Sequence[TrackedTorrent]) -> dict[str, TrackedTorrent]:
-        return {t.hash.lower(): t for t in tracked if t.hash and t.save_path}
+        """The torrents from before the ledger, matched by hash."""
+        return {t.hash.lower(): t for t in tracked if t.hash and not t.task_id and not t.file_id}
+
+    @staticmethod
+    def _matches(task: dict, tracked: TrackedTorrent | None) -> bool:
+        """Whether a task of its hash may speak for ``tracked``: none that a
+        download attempt holds."""
+        return tracked is None or task.get("id") not in tracked.held_tasks
 
     @downloader_read
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
@@ -125,11 +137,14 @@ class PikPakDownloader:
 
         Maps PikPak offline task phases to qBittorrent-compatible states.
 
-        Tasks whose hash is not in ``tracked`` are skipped: their files
-        cannot be located.
+        A torrent tracked by ``task_id`` is answered by that task alone, with
+        no files, and left out when the list does not show it or its root file
+        cannot be read. The others are matched by hash; tasks whose hash is
+        not tracked, or has no save path, are skipped: their files cannot be
+        located.
 
         Args:
-            tracked: Cloud folder of each torrent the caller tracks.
+            tracked: The torrents the caller tracks.
             status_filter: Filter by status (all, completed, downloading, etc.).
                           For PikPak, maps to phase types.
             category: Unused (PikPak uses folders, not categories).
@@ -143,6 +158,26 @@ class PikPakDownloader:
         all_tasks = await self._tasks.get_all()
         torrents: list[TorrentInfo] = []
         tracked_by_hash = self._by_hash(tracked)
+
+        def wanted(state: str) -> bool:
+            if status_filter == "completed":
+                return state in {"completed", "missing"}
+            if status_filter == "downloading":
+                return state in {"downloading", "stalledDL"}
+            return status_filter != "error" or state == "error"
+
+        by_id = {task.get("id"): task for task in all_tasks}
+        held: dict[str, TorrentInfo] = {}
+        for t in tracked:
+            task = by_id.get(t.task_id) if t.task_id else None
+            if task is None or t.task_id in held:
+                continue
+            state = await held_task_state(self._drive, task)
+            if state is not None and wanted(state):
+                held[t.task_id] = TorrentInfo(
+                    hash=t.hash.lower(), name=task.get("name", "Unknown"), state=state, progress=_progress(task),
+                    save_path=t.save_path, size=0, files=[], task_id=t.task_id,
+                )
 
         skipped_untracked: list[str] = []
 
@@ -158,14 +193,9 @@ class PikPakDownloader:
             phase = task.get("phase", "")
             state = PHASE_STATE_MAP.get(phase, "unknown")
 
-            # Calculate progress (0.0 to 1.0)
-            progress = task.get("progress", 0)
-            if isinstance(progress, int):
-                progress = progress / 100.0
-
             torrent_hash_lower = torrent_hash.lower() if torrent_hash else ""
             tracked_torrent = tracked_by_hash.get(torrent_hash_lower)
-            if not tracked_torrent:
+            if not tracked_torrent or not tracked_torrent.save_path or not self._matches(task, tracked_torrent):
                 skipped_untracked.append(task.get("name", "Unknown"))
                 continue
             save_path = tracked_torrent.save_path
@@ -173,18 +203,14 @@ class PikPakDownloader:
             files = await resolve_task_files(self._fs, task, save_path, state)
             state = normalize_task_state(task, state, files)
 
-            if status_filter == "completed" and state not in {"completed", "missing"}:
-                continue
-            if status_filter == "downloading" and state not in {"downloading", "stalledDL"}:
-                continue
-            if status_filter == "error" and state != "error":
+            if not wanted(state):
                 continue
 
             torrent_info = TorrentInfo(
                 hash=torrent_hash.lower() if torrent_hash else "",
                 name=task.get("name", "Unknown"),
                 state=state,
-                progress=progress,
+                progress=_progress(task),
                 save_path=save_path,
                 size=0,  # PikPak doesn't expose size easily
                 files=files,
@@ -199,7 +225,7 @@ class PikPakDownloader:
             key = ti.hash.lower()
             if key not in deduped or outranks(ti.state, deduped[key].state):
                 deduped[key] = ti
-        torrents = list(deduped.values())
+        torrents = [*held.values(), *deduped.values()]
 
         if skipped_untracked:
             sample = ", ".join(skipped_untracked[:3])
@@ -218,26 +244,28 @@ class PikPakDownloader:
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str | None = None
     ) -> dict[str, str]:
-        """Get a mapping of torrent hashes to their PikPak phase state.
+        """Get a mapping of ``TrackedTorrent.key`` to its PikPak state.
 
         Returns:
-            Dict mapping lowercase torrent hash to state string
-            (e.g. 'completed', 'error', 'downloading', 'stalledDL').
+            Dict mapping each tracked video, by its task or file ID, and each
+            lowercase torrent hash to state string (e.g. 'completed',
+            'error', 'missing', 'downloading', 'stalledDL'). A task the list
+            does not show is left out.
 
-        Raises when PikPak cannot answer, or one tracked task's files cannot
-        be read.
+        Raises when PikPak cannot answer, or one tracked torrent's files
+        cannot be read.
         """
         tasks = await self._tasks.get_all()
-        result: dict[str, str] = {}
+        result = await self._held_states(tracked, tasks)
         tracked_by_hash = self._by_hash(tracked)
 
         for task in tasks:
             torrent_hash = task_hash(task)
-            if torrent_hash:
+            h_tracked = tracked_by_hash.get(torrent_hash) if torrent_hash else None
+            if torrent_hash and self._matches(task, h_tracked):
                 phase = task.get("phase", "")
                 state = PHASE_STATE_MAP.get(phase, "unknown")
-                h_tracked = tracked_by_hash.get(torrent_hash)
-                if h_tracked:
+                if h_tracked and h_tracked.save_path:
                     files = await resolve_task_files(
                         self._fs, task, h_tracked.save_path, state, raise_on_error=True
                     )
@@ -247,6 +275,36 @@ class PikPakDownloader:
                 if torrent_hash not in result or outranks(state, result[torrent_hash]):
                     result[torrent_hash] = state
 
-        logger.debug(f"Found {len(result)} hash-status entries in PikPak")
+        logger.debug(f"Found {len(result)} status entries in PikPak")
         return result
+
+    async def _held_states(self, tracked: Sequence[TrackedTorrent], tasks: list[dict]) -> dict[str, str]:
+        """The state of each torrent tracked by its task or its file. A file
+        its folder's listing shows is there; any other is read by its own ID,
+        for a listing may leave one out. Raises when a read does not say."""
+        by_id = {task.get("id"): task for task in tasks}
+        listed: dict[str, set[str]] = {}
+        result: dict[str, str] = {}
+        for t in tracked:
+            state: str | None
+            if t.file_id:
+                if t.folder_id and t.folder_id not in listed:
+                    folder = await self._drive.children(t.folder_id)
+                    listed[t.folder_id] = {entry.file_id for _, entry in folder.entries}
+                there = t.file_id in listed.get(t.folder_id or "", ())
+                state = "completed" if there else await file_state(self._drive, t.file_id)
+            elif t.task_id and t.task_id in by_id:
+                state = await held_task_state(self._drive, by_id[t.task_id])
+            else:
+                continue
+            if state is None:
+                raise DriveError(f"PikPak does not say whether {t.key} is there")
+            result[t.key] = state
+        return result
+
+
+def _progress(task: dict) -> float:
+    """0.0 to 1.0."""
+    progress = task.get("progress", 0)
+    return progress / 100.0 if isinstance(progress, int) else progress
 

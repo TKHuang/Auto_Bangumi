@@ -4,7 +4,9 @@ downloader scan.
 The card exists so the owner sees at a glance, the moment the page opens,
 that PikPak lost or failed an episode. The database decides an episode done
 (``domain/card_completion.py``); ``CLOUD_STATUS`` holds what the last scan
-that read each hash saw, which may only take a done episode away. Reading the cards never
+that read each key saw (``EpisodeFacts.key``: with PikPak the task or file of
+the video itself, never another download of its hash), which may only take a
+done episode away. Reading the cards never
 waits for the downloader: the ``cloud_status`` schedule scans it
 (``scheduler/jobs/cloud_status.py``). Never import the downloader here
 (``tests/test_architecture.py``). See ``docs/agents/card-status.md``.
@@ -21,6 +23,7 @@ from types import MappingProxyType
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.card_completion import CloudSnapshot, after_scan, shows_done
+from module.domain.value_objects import TrackedTorrent
 from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
@@ -48,11 +51,11 @@ class CloudStatus:
 
     async def refresh(
         self,
-        hashes: Collection[str],
+        keys: Collection[str],
         scan: Callable[[], Awaitable[Mapping[str, str]]],
     ) -> bool:
-        """Run one scan of ``hashes`` unless one runs (then return False),
-        and publish what it saw of them (``after_scan``): every other hash
+        """Run one scan of ``keys`` unless one runs (then return False),
+        and publish what it saw of them (``after_scan``): every other key
         keeps what an earlier scan saw, with that scan's time.
 
         A scan that raises or times out keeps the snapshot and records the
@@ -72,7 +75,7 @@ class CloudStatus:
             return False
         finally:
             self._scanning = False
-        self.snapshot = after_scan(self.snapshot, hashes, states, started_at)
+        self.snapshot = after_scan(self.snapshot, keys, states, started_at)
         self.last_error = None
         return True
 
@@ -92,27 +95,33 @@ async def list_cards(session: AsyncSession) -> list[BangumiRead]:
     for row in listed:
         card = BangumiRead.from_row(row)
         card.relocating = moving.get(row.id)
-        torrents, episodes = cards[row.id]
-        card.torrent_count = torrents
-        card.episode_count = len(episodes)
+        counted = cards[row.id]
+        card.torrent_count = counted.torrents
+        card.episode_count = len(counted.episodes)
         if not row.deleted:
-            card.completed_count = sum(shows_done(episode, snapshot) for episode in episodes)
+            card.completed_count = sum(shows_done(episode, snapshot) for episode in counted.episodes)
         result.append(card)
     return result
 
 
-async def done_hashes(session: AsyncSession) -> list[str]:
-    """Hashes of the episodes the database says are done, of the listed cards
-    that are not disabled: the only ones a scan can take away, so the only
-    ones it resolves files for. Done by the database alone, never by the last
-    scan, so an episode a scan took away is read again and comes back once
-    the cloud is fixed. A hash left out keeps what an earlier scan saw
+async def done_downloads(session: AsyncSession) -> dict[str, TrackedTorrent]:
+    """What to ask the downloader for, by ``EpisodeFacts.key``: the episodes
+    the database says are done, of the listed cards that are not disabled,
+    the only ones a scan can take away. Done by the database alone, never by
+    the last scan, so an episode a scan took away is read again and comes back
+    once the cloud is fixed. A key left out keeps what an earlier scan saw
     (``after_scan``)."""
     ids = [b.id for b in await BangumiRepository(session).get_listed() if b.id and not b.deleted]
-    cards = await TorrentRepository(session).card_episodes(ids)
-    return list(dict.fromkeys(
-        episode.hash
-        for card in cards.values()
-        for episode in card.episodes
-        if episode.hash is not None and episode.done_since is not None
-    ))
+    torrents = TorrentRepository(session)
+    asked: dict[str, TrackedTorrent] = {}
+    hashes: dict[str, None] = {}
+    for card in (await torrents.card_episodes(ids)).values():
+        for episode in card.episodes:
+            for facts in (episode, episode.newer):
+                if facts is None or facts.key is None or facts.done_since is None:
+                    continue
+                if facts.key in card.videos:
+                    asked[facts.key] = card.videos[facts.key]
+                else:
+                    hashes[facts.key] = None
+    return await torrents.matched_by_hash(hashes) | asked

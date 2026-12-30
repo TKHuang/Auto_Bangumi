@@ -1,141 +1,222 @@
 ------------------------------ MODULE CardStatus ------------------------------
-(* One episode of a homepage card (one hash) and the in-memory PikPak status
-   snapshot that overlays the database.
+(* One episode of a homepage card, the downloads of its torrent and the
+   in-memory downloader snapshot that overlays the database.
 
-   The database decides done (torrent renamed, or its newest download attempt
-   complete; doneSince = renamed_at / finished_at). A published snapshot hides
-   a done episode only when it saw the hash broken (error, missing) and its
-   scan started after doneSince. CloudStatus runs at most one scan
+   PikPak keeps every download's task, all under one hash. A download k is
+   asked for by its own key (its task, or its video's file ID). The database
+   decides done (Done): k's video is the episode's official one in the
+   library, or k is the torrent's newest download, complete, and the torrent
+   was not queued again (queued) since. The episode is there while either is.
+   since[k] is when the database last learned it (finished_at, seen_at).
+   A published snapshot hides k only when it saw k broken (error, missing)
+   and its scan started after since[k]. CloudStatus runs at most one scan
    (SingleFlight); a failed scan keeps the snapshot (KeepOnFail). A scan
-   reads the hash only while its card is enabled and the database says it
-   is done (done_hashes, read before the scan starts); a finished scan that
-   read it replaces what the snapshot holds of it, one that did not keeps
-   it with its old time (KeepUnscanned). Restart loses the snapshot. *)
+   reads only the keys that are done on an enabled card (done_downloads,
+   read before the scan starts); a finished scan replaces what the snapshot
+   holds of the keys it read and keeps the others with their old time
+   (KeepUnscanned). Restart loses the snapshot.
+
+   Qbit: qBittorrent has one task per hash and no ledger. A download again
+   uses the same key, and nothing is official.
+
+   ByHash and OfficialFirst are the design before "a download speaks only for
+   itself": a key was the hash, answered by the best task of it; and only the
+   torrent's newest download counted, so a download again hid the video. *)
 EXTENDS Integers
 
-CONSTANTS MaxT, Runners, SingleFlight, KeepOnFail, TimeRule, CloudUpgrades, ReadFailIsMissing,
-          KeepUnscanned
+CONSTANTS MaxT, Downloads, Runners, Qbit, SingleFlight, KeepOnFail, TimeRule, CloudUpgrades,
+          ReadFailIsMissing, KeepUnscanned, ByHash, OfficialFirst
 
-VARIABLES now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak, enabled
-vars == <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak, enabled>>
+VARIABLES now, state, cloud, since, lastBreak, newest, queued, official, scan, snap, sawBreak, enabled
+db == <<state, since, newest, queued, official>>
+vars == <<now, db, cloud, lastBreak, scan, snap, sawBreak, enabled>>
 
 R == 1..Runners
+K == 1..Downloads
 NoSnap == [has |-> FALSE, at |-> 0, seen |-> "none"]
+NoScan == [ph |-> "idle", at |-> 0, asked |-> {}, seen |-> [k \in K |-> "none"]]
 
-Hidden == snap.has /\ snap.seen = "broken" /\ (TimeRule => snap.at > doneSince)
-Upgraded == CloudUpgrades /\ snap.has /\ snap.seen = "done"
-Shown == (dbDone /\ ~Hidden) \/ (~dbDone /\ Upgraded)
+Done(k) == \/ OfficialFirst /\ k = official
+           \/ k = newest /\ ~queued /\ state[k] = "complete"
+Hidden(k) == snap[k].has /\ snap[k].seen = "broken" /\ (TimeRule => snap[k].at > since[k])
+Counted(k) == Done(k) /\ ~Hidden(k)
+Upgraded == CloudUpgrades /\ \E k \in K : snap[k].has /\ snap[k].seen = "done"
+Shown == (\E k \in K : Counted(k)) \/ Upgraded
 
 Init ==
     /\ now = 0
-    /\ dbDone \in BOOLEAN
-    /\ doneSince = 0
-    /\ cloud = IF dbDone THEN "done" ELSE "running"
-    /\ lastBreak = -1
-    /\ scan = [r \in R |-> [ph |-> "idle", at |-> 0, seen |-> "none", scoped |-> FALSE]]
-    /\ snap = NoSnap
-    /\ redownloaded = FALSE
-    /\ sawBreak = FALSE
+    /\ state = [k \in K |-> IF k = 1 THEN "live" ELSE "none"]
+    /\ cloud = [k \in K |-> IF k = 1 THEN "running" ELSE "none"]
+    /\ since = [k \in K |-> 0] /\ lastBreak = [k \in K |-> -1]
+    /\ newest = 1 /\ queued = FALSE
+    /\ official = 0
+    /\ scan = [r \in R |-> NoScan]
+    /\ snap = [k \in K |-> NoSnap]
+    /\ sawBreak = [k \in K |-> FALSE]
     /\ enabled = TRUE
 
 Tick == now < MaxT /\ now' = now + 1
-        /\ UNCHANGED <<enabled, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
+        /\ UNCHANGED <<db, cloud, lastBreak, scan, snap, sawBreak, enabled>>
 
-\* bangumi_download.redownload_torrent: downloaded=False (PikPak) or
-\* renamed_at=None (qBittorrent). PikPak keeps the old task; a broken old
-\* task is outranked by the new one, which runs.
+\* The owner's Download (bangumi_download.wait_for_inbox): the torrent waits
+\* to be sent. The old task and the official video stay as they are.
+\* qBittorrent: renamed_at cleared; its one task loads broken files again.
 Redownload ==
-    /\ dbDone' = FALSE
-    /\ cloud' = IF cloud = "broken" THEN "running" ELSE cloud
-    /\ redownloaded' = TRUE
-    /\ sawBreak' = FALSE
-    /\ UNCHANGED <<enabled, now, doneSince, lastBreak, scan, snap>>
+    /\ state[newest] # "live" /\ ~queued
+    /\ IF Qbit
+       THEN /\ state' = [state EXCEPT ![1] = "live"]
+            /\ cloud' = [cloud EXCEPT ![1] = IF @ = "broken" THEN "running" ELSE @]
+            /\ sawBreak' = [sawBreak EXCEPT ![1] = FALSE]
+            /\ UNCHANGED queued
+       ELSE queued' = TRUE /\ UNCHANGED <<state, cloud, sawBreak>>
+    /\ UNCHANGED <<now, since, newest, official, lastBreak, scan, snap, enabled>>
 
-\* The ledger marks the attempt complete (finished_at) or the renamer
-\* renames (renamed_at): only when the file is there.
+\* The dispatch starts the new attempt.
+Send ==
+    /\ queued /\ newest < Downloads
+    /\ newest' = newest + 1 /\ queued' = FALSE
+    /\ state' = [state EXCEPT ![newest + 1] = "live"]
+    /\ cloud' = [cloud EXCEPT ![newest + 1] = "running"]
+    /\ UNCHANGED <<now, since, official, lastBreak, scan, snap, sawBreak, enabled>>
+
+\* The attempt ends complete (qBittorrent: the renamer renames), only when
+\* its files are there; or it fails, refused or by its task.
 Complete ==
-    /\ ~dbDone /\ cloud /= "broken"
-    /\ dbDone' = TRUE /\ doneSince' = now /\ cloud' = "done"
-    /\ redownloaded' = FALSE /\ sawBreak' = FALSE
-    /\ UNCHANGED <<enabled, now, lastBreak, scan, snap>>
+    /\ state[newest] = "live" /\ cloud[newest] # "broken"
+    /\ state' = [state EXCEPT ![newest] = "complete"]
+    /\ since' = [since EXCEPT ![newest] = now]
+    /\ cloud' = [cloud EXCEPT ![newest] = "done"]
+    /\ sawBreak' = [sawBreak EXCEPT ![newest] = FALSE]
+    /\ UNCHANGED <<now, newest, queued, official, lastBreak, scan, snap, enabled>>
 
-\* PikPak: the task errors or its files are deleted.
-Break ==
-    /\ cloud /= "broken"
-    /\ cloud' = "broken" /\ lastBreak' = now
-    /\ UNCHANGED <<enabled, now, dbDone, doneSince, scan, snap, redownloaded, sawBreak>>
+Fail ==
+    /\ ~Qbit /\ state[newest] = "live"
+    /\ state' = [state EXCEPT ![newest] = "failed"]
+    /\ cloud' = [cloud EXCEPT ![newest] = "broken"]
+    /\ lastBreak' = [lastBreak EXCEPT ![newest] = now]
+    /\ UNCHANGED <<now, since, newest, queued, official, scan, snap, sawBreak, enabled>>
 
-\* The owner disables the card keeping its files (deleted=True), or enables
-\* it again: neither touches the cloud or the database's done.
-Disable == enabled /\ enabled' = FALSE
-           /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
-Enable == ~enabled /\ enabled' = TRUE
-          /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
+\* A PLACE or REPLACE commits, also one of an older download, after a live
+\* read of the video.
+Place(k) ==
+    /\ ~Qbit /\ state[k] = "complete" /\ cloud[k] = "done" /\ official # k
+    /\ official' = k
+    /\ since' = [since EXCEPT ![k] = now]
+    /\ UNCHANGED <<now, state, cloud, newest, queued, lastBreak, scan, snap, sawBreak, enabled>>
+
+\* The ledger reads the official video by its ID: there, or gone.
+LedgerReads ==
+    /\ official # 0
+    /\ \/ /\ cloud[official] = "done"
+          /\ since' = [since EXCEPT ![official] = now]
+          /\ UNCHANGED <<state, official>>
+       \/ /\ cloud[official] = "broken"
+          /\ official' = 0 /\ state' = [state EXCEPT ![official] = "gone"]
+          /\ UNCHANGED since
+    /\ UNCHANGED <<now, cloud, newest, queued, lastBreak, scan, snap, sawBreak, enabled>>
+
+\* The task errors or its files are deleted; the owner puts them back.
+Break(k) ==
+    /\ cloud[k] \in {"running", "done"}
+    /\ cloud' = [cloud EXCEPT ![k] = "broken"]
+    /\ lastBreak' = [lastBreak EXCEPT ![k] = now]
+    /\ UNCHANGED <<now, db, scan, snap, sawBreak, enabled>>
+
+Mend(k) ==
+    /\ state[k] = "complete" /\ cloud[k] = "broken"
+    /\ cloud' = [cloud EXCEPT ![k] = "done"]
+    /\ sawBreak' = [sawBreak EXCEPT ![k] = FALSE]
+    /\ UNCHANGED <<now, db, lastBreak, scan, snap, enabled>>
+
+\* The owner disables the card keeping its files, or enables it again:
+\* neither touches the cloud or the database's done.
+Toggle == enabled' = ~enabled
+          /\ UNCHANGED <<now, db, cloud, lastBreak, scan, snap, sawBreak>>
 
 Idle(r) == scan[r].ph = "idle"
 
 ScanStart(r) ==
     /\ Idle(r) /\ (SingleFlight => \A o \in R : Idle(o))
-    /\ scan' = [scan EXCEPT ![r] = [ph |-> "started", at |-> now, seen |-> "none",
-                                     scoped |-> enabled /\ dbDone]]
-    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
+    /\ scan' = [scan EXCEPT ![r] = [NoScan EXCEPT !.ph = "started", !.at = now,
+                                    !.asked = {k \in K : enabled /\ Done(k)}]]
+    /\ UNCHANGED <<now, db, cloud, lastBreak, snap, sawBreak, enabled>>
+
+\* With ByHash the best task of the hash answers for every download of it.
+Best == IF \E k \in K : cloud[k] = "done" THEN "done"
+        ELSE IF \E k \in K : cloud[k] = "running" THEN "running" ELSE "broken"
 
 \* With ReadFailIsMissing, a folder PikPak could not read is taken for
-\* missing files (CloudFs's old "except: return []"): the scan reads
-\* "broken" whatever the cloud holds. Without it, that read raises (ScanFail).
+\* missing files: the scan reads "broken" whatever the cloud holds. Without
+\* it, that read raises (ScanFail).
+Answers(k) == (IF ByHash THEN {Best} ELSE {cloud[k]}) \cup (IF ReadFailIsMissing THEN {"broken"} ELSE {})
+
 ScanRead(r) ==
     /\ scan[r].ph = "started"
-    /\ \E seen \in IF ~scan[r].scoped THEN {"none"}
-                   ELSE IF ReadFailIsMissing THEN {cloud, "broken"} ELSE {cloud} :
-        scan' = [scan EXCEPT ![r].ph = "read", ![r].seen = seen]
-    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
+    /\ \E seen \in [K -> {"none", "running", "done", "broken"}] :
+        /\ \A k \in K : IF k \in scan[r].asked THEN seen[k] \in Answers(k) ELSE seen[k] = "none"
+        /\ scan' = [scan EXCEPT ![r].ph = "read", ![r].seen = seen]
+    /\ UNCHANGED <<now, db, cloud, lastBreak, snap, sawBreak, enabled>>
 
 ScanPublish(r) ==
     /\ scan[r].ph = "read"
-    /\ scan' = [scan EXCEPT ![r].ph = "idle"]
-    /\ snap' = IF scan[r].scoped \/ ~KeepUnscanned
-               THEN [has |-> TRUE, at |-> scan[r].at, seen |-> scan[r].seen]
-               ELSE snap
-    /\ sawBreak' = (sawBreak \/ (scan[r].seen = "broken" /\ dbDone /\ scan[r].at > doneSince))
-    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, redownloaded>>
+    /\ scan' = [scan EXCEPT ![r] = NoScan]
+    /\ snap' = [k \in K |-> IF k \in scan[r].asked
+                            THEN [has |-> TRUE, at |-> scan[r].at, seen |-> scan[r].seen[k]]
+                            ELSE IF KeepUnscanned THEN snap[k] ELSE NoSnap]
+    /\ sawBreak' = [k \in K |-> sawBreak[k] \/ (/\ scan[r].seen[k] = "broken" /\ cloud[k] = "broken"
+                                                /\ scan[r].at > since[k])]
+    /\ UNCHANGED <<now, db, cloud, lastBreak, enabled>>
 
-\* PikPak unreachable, a timeout. Without KeepOnFail the adapter's old
-\* "return {} on any error" publishes an empty map.
+\* PikPak unreachable, a timeout. Without KeepOnFail an error answers {}.
 ScanFail(r) ==
     /\ scan[r].ph \in {"started", "read"}
-    /\ scan' = [scan EXCEPT ![r].ph = "idle"]
-    /\ snap' = IF KeepOnFail THEN snap ELSE [has |-> TRUE, at |-> scan[r].at, seen |-> "none"]
-    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, redownloaded, sawBreak>>
+    /\ scan' = [scan EXCEPT ![r] = NoScan]
+    /\ snap' = [k \in K |-> IF KeepOnFail \/ k \notin scan[r].asked THEN snap[k] ELSE NoSnap]
+    /\ UNCHANGED <<now, db, cloud, lastBreak, sawBreak, enabled>>
 
 Restart ==
-    /\ scan' = [r \in R |-> [ph |-> "idle", at |-> 0, seen |-> "none", scoped |-> FALSE]]
-    /\ snap' = NoSnap /\ sawBreak' = FALSE
-    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, redownloaded>>
+    /\ scan' = [r \in R |-> NoScan]
+    /\ snap' = [k \in K |-> NoSnap] /\ sawBreak' = [k \in K |-> FALSE]
+    /\ UNCHANGED <<now, db, cloud, lastBreak, enabled>>
 
-Next == Tick \/ Redownload \/ Complete \/ Break \/ Restart \/ Disable \/ Enable
-        \/ \E r \in R : ScanStart(r) \/ ScanRead(r) \/ ScanPublish(r) \/ ScanFail(r)
+Next == Tick \/ Redownload \/ Send \/ Complete \/ Fail \/ LedgerReads \/ Restart \/ Toggle
+        \/ (\E k \in K : Place(k) \/ Break(k) \/ Mend(k))
+        \/ (\E r \in R : ScanStart(r) \/ ScanRead(r) \/ ScanPublish(r) \/ ScanFail(r))
 
 -----------------------------------------------------------------------------
 TypeOK ==
-    /\ now \in 0..MaxT /\ dbDone \in BOOLEAN /\ doneSince \in 0..MaxT
-    /\ cloud \in {"done", "running", "broken"} /\ lastBreak \in -1..MaxT
-    /\ snap.has \in BOOLEAN /\ enabled \in BOOLEAN
+    /\ now \in 0..MaxT /\ since \in [K -> 0..MaxT] /\ lastBreak \in [K -> -1..MaxT]
+    /\ state \in [K -> {"none", "live", "complete", "failed", "gone"}]
+    /\ cloud \in [K -> {"none", "running", "done", "broken"}]
+    /\ newest \in K /\ official \in 0..Downloads /\ queued \in BOOLEAN /\ enabled \in BOOLEAN
 
-\* The owner's re-download shows at once: from the click until the download
-\* completes, the card never counts the episode.
-RedownloadShowsAtOnce == redownloaded => ~Shown
+\* An episode whose official video is in the library is counted, whatever a
+\* download of it does: it waits, runs, was refused or failed.
+PlayableNeverHidden == (official # 0 /\ lastBreak[official] < since[official]) => Shown
+
+\* With no official video, the owner's Download shows at once: the card never
+\* counts the episode from the click until the new download is complete.
+RedownloadShowsAtOnce == (official = 0 /\ (queued \/ state[newest] # "complete")) => ~Shown
 
 \* The cloud only takes a done episode away; it never adds one.
-NeverUpgrades == ~dbDone => ~Shown
+NeverUpgrades == (\A k \in K : ~Done(k)) => ~Shown
 
-\* A done episode is hidden only by a break that happened after the
-\* database learned it was done: no scan older than the DB fact hides it.
-NoStaleTakeaway == (dbDone /\ ~Shown) => lastBreak >= doneSince
+\* A done download is hidden only by a break of its own that happened after
+\* the database learned it was done.
+NoStaleTakeaway == \A k \in K : (Done(k) /\ ~Counted(k)) => lastBreak[k] >= since[k]
 
-\* Once a scan saw the episode broken, it stays hidden while the cloud stays
-\* broken: a failed or older scan never clears the evidence.
-BreakStaysShown == (sawBreak /\ dbDone /\ cloud = "broken") => ~Shown
+\* A scan that started after the video broke takes it away: the finished task
+\* of another download never hides the error.
+BreakReachesTheCard ==
+    \A k \in K : (/\ snap[k].has /\ cloud[k] = "broken"
+                  /\ snap[k].at > lastBreak[k] /\ snap[k].at > since[k]) => ~Counted(k)
 
-\* Witness: the snapshot can hide a done episode (PikPak errors reach the card).
-NeverHidden == dbDone => Shown
+\* Once a scan saw it broken, it stays hidden while the cloud stays broken: a
+\* failed or older scan never clears the evidence.
+BreakStaysShown == \A k \in K : (sawBreak[k] /\ Done(k) /\ cloud[k] = "broken") => ~Counted(k)
+
+\* Witnesses: the snapshot can hide a done episode, and an episode can be
+\* counted while the download of it again runs or has failed.
+NeverHidden == (\E k \in K : Done(k)) => Shown
+NeverCountedOverARedownload == ~(Shown /\ newest = 2 /\ state[2] \in {"live", "failed"})
 =============================================================================

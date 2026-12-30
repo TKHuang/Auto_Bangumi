@@ -61,6 +61,13 @@ class TorrentInfo:
     save_path: str
     size: int
     files: list[TorrentFile]
+    task_id: str | None = None
+    """PikPak: the offline task, for a torrent asked for by it."""
+
+    @property
+    def key(self) -> str:
+        """``TrackedTorrent.key`` of the torrent it answers."""
+        return self.task_id or self.hash.lower()
 
 
 @dataclass(frozen=True)
@@ -171,7 +178,7 @@ class DownloaderProtocol(Protocol):
         Args:
             tracked: The torrents to report on, with their files. A
                 downloader may return others too, without files, so callers
-                match results by hash.
+                match results by ``key``.
             status_filter: Filter by torrent state (e.g., "completed", "downloading").
             category: Filter by category name.
             tag: Filter by tag.
@@ -184,15 +191,17 @@ class DownloaderProtocol(Protocol):
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str | None = None
     ) -> dict[str, str]:
-        """Get a mapping of torrent hashes to their current state, as the
+        """Get a mapping of torrents to their current state, as the
         downloader reports it (e.g. 'completed', 'error', 'downloading').
 
         Args:
-            tracked: Where the database says the torrents' files are.
+            tracked: The torrents asked for, and where the database says
+                their files are.
             category: Optional category/folder filter.
 
         Returns:
-            Dict mapping lowercase torrent hash to state string.
+            Dict mapping ``TrackedTorrent.key`` to state string: the
+            lowercase torrent hash, or with PikPak the task or file ID.
 
         Raises when the downloader cannot answer: an empty map would say the
         downloader holds none of them, and the homepage cards keep their last

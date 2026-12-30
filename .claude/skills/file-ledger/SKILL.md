@@ -97,7 +97,7 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 `model-done/`:
 
 - A video the owner moves out of the inbox by hand ends without an op, so nothing marks the torrent then.
-- Lost writes, and a later attempt that completes (`test_pack_torrent_done.py`).
+- Lost writes (`test_pack_torrent_done.py`), and what the later attempt itself writes on the torrent (`test_download_identity.py`).
 
 `model-pack/`:
 
