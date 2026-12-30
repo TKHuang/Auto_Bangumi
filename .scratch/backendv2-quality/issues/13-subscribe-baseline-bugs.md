@@ -1,6 +1,6 @@
 # 訂閱流程裡基準版就有的使用者可見問題
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 07
 
 來源：03 審查（review_step03）、06 審查（review_step06）、06a 作者回報。以下在重構前後兩版都能重現，不是這次重構造成的。
@@ -139,3 +139,4 @@ Blocked by: 07
 - 2026-11-26 空資料夾清理審查 5（搬檔清理沒搬出檔案的資料夾，基準）：已修。`move_torrent` 只清這次真的搬出檔案的來源資料夾，搬完後對從那裡搬的每個種子問 `owns_folder`，都 True 才清；清理錯誤照舊只記 log。紅 `1b884bbd`：3 個 → 綠 `f83d8191`。後端 1969 passed, 2 skipped, 4 xfailed；ruff 49。舊測試裡把 base 本身或 base 外資料夾整個刪掉的 8 個，改成 base `/downloads`。
 - 2026-11-26 recheck_safe_cleanup nits: red 2d0cd7a0 (`test_move_asks_every_mover_of_one_folder_however_its_path_is_spelled`: Old/Season 1 trashed though one mover does not own it; `test_a_throttled_trash_of_a_lingering_file_is_retried_where_it_failed`: episode left after two 429s); green 3f2ddab6: move keys source folders by folder_key, lingering trash goes through retry_briefly. Full suite 1971 passed, 2 skipped, 4 xfailed; ruff 49.
 - 2026-11-26 review_cleanup_nits: clean. Left as is (pre-existing, rare): a throttled `find_file_or_folder_id_by_name` in the lingering-file pass is swallowed, not retried; in a shared folder that file stays until the next delete. Live run `20261126-231429-empty-folder-cleanup` on 659df56d: move and WebUI delete left no empty Season or series folder, 0 logins.
+- 2026-12-30 結案：1–18 逐條對照程式碼，都已修。最後兩條備註由 `.scratch/decide-then-do/spec.md` 收掉：(1) 上面「未修（刻意）」的重建訂閱順序：新番劇、舊番劇的移除和要刪的舊下載改在同一輪寫入，之後才刪，刪不完由排程接手（`f580ef1b`，`test_downloader_removal.py::TestRecreate`、`TestADeleteNobodyFinished`）；(2) 搬檔失敗後的 `path_override`：qBittorrent 的改名與換季只記下要什麼，由排程搬檔，不再釘住 `path_override`，舊的釘選由 migration 0027 清掉（`b8cc5417`、`9b83dc21`，`test_show_settle.py`）。實機對照（qBittorrent 5.1.4，搬檔的回應遺失）：修正前回 500，檔案已在 `Season 2` 而卡片仍是第 1 季；修正後回 200，檔案與卡片一致。
