@@ -1,6 +1,5 @@
 """Change a saved bangumi rule and the downloader files that belong to it."""
 
-import logging
 from collections.abc import Callable
 from typing import Optional
 
@@ -9,25 +8,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import (
     changing,
-    downloader_lane,
     lane_held,
     mutation_held,
-    outside_queue,
+    serialized,
 )
-from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.domain.models.bangumi import Bangumi
-from module.domain.value_objects import (
-    ResponseModel,
-    folder_key,
-    gen_save_path,
-)
+from module.domain.value_objects import ResponseModel
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.download_removal import remove_downloads
-from module.services.downloader.factory import create_downloader, path_downloader
+from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
 from module.services.relocate import (
@@ -36,10 +29,8 @@ from module.services.relocate import (
     relocating_cards_of,
     relocating_refusal,
 )
-from module.services.renamer import RenamerService
+from module.services.show_edit import edit_show
 from module.services.shown import Shown
-
-logger = logging.getLogger(__name__)
 
 _BANGUMI_COLUMNS = {
     "rss_id", "group_name", "dpi", "source", "subtitle", "eps_collect", "offset",
@@ -82,7 +73,7 @@ def _is_stale(
 
 
 #: Bangumi columns whose change needs the version the page showed.
-_REBINDS = {"rss_id", "rss_link", "path_override"}
+_REBINDS = {"rss_id", "rss_link"}
 
 
 def _version_conflict(msg_en: str, msg_zh: str) -> ResponseModel:
@@ -95,18 +86,10 @@ def _version_conflict(msg_en: str, msg_zh: str) -> ResponseModel:
     )
 
 
-def _move_failed(old_path: str, new_path: str) -> ResponseModel:
-    return ResponseModel(
-        status=False,
-        status_code=502,
-        msg_en=(
-            f"Could not move the files to {new_path}. They are still in "
-            f"{old_path} and nothing was saved. Save again to retry."
-        ),
-        msg_zh=(
-            f"无法将文件移动到 {new_path}，文件仍在 {old_path}，"
-            "本次修改未保存。请再次保存以重试。"
-        ),
+def _changed_elsewhere() -> ResponseModel:
+    return _version_conflict(
+        "This bangumi was changed elsewhere. Reload the page and edit again.",
+        "该番剧已在别处被修改，请重新加载页面后再编辑。",
     )
 
 
@@ -125,17 +108,11 @@ def _series_changes(row, data: BangumiUpdate) -> dict:
     return {k: v for k, v in fields.items() if getattr(row.series, k) != v}
 
 
-def _bangumi_changes(row, data: BangumiUpdate, path: str | None) -> dict:
+def _bangumi_changes(row, data: BangumiUpdate) -> dict:
     """The bangumi columns the request sets to a value other than the
-    stored one; ``path`` is the folder a title, season or year edit puts
-    the files in. It is a change only when it names another folder than
-    the one the files are in now (by ``folder_key``, as PikPak reads it), so a first save of a new bangumi (no
-    ``path_override`` yet) does not pin its default folder."""
+    stored one."""
     columns = data.model_dump(include=_BANGUMI_COLUMNS & data.model_fields_set)
-    changed = {k: v for k, v in columns.items() if getattr(row, k) != v}
-    if path is not None and folder_key(path) != folder_key(row.save_path):
-        changed["path_override"] = path
-    return changed
+    return {k: v for k, v in columns.items() if getattr(row, k) != v}
 
 
 async def owned_hashes(
@@ -185,47 +162,34 @@ async def _trash_files(torrent_repo: TorrentRepository, bangumi) -> bool:
 
 async def update_rule(
     session: AsyncSession, bangumi_id: int, data: BangumiUpdate,
-    on_relocate: Callable[[], None] | None = None,
+    wake: Callable[[], None] | None = None,
 ) -> ResponseModel:
     """Save the rule in one queue turn.
 
-    With qBittorrent a change of title, season or year also moves its files,
-    and one that changes a file name renames them: those run in the
-    downloader lane and hand the queue back while the downloader works.
-    With the file ledger (PikPak) a change of title, season, year or offset
-    of a show with files in the library opens one RELOCATE op
-    (``services/relocate.py``) and answers 202; the ledger tick moves the
-    files and flips the rule when every file is in place (``on_relocate``
-    wakes it). Any other edit never waits for the downloader."""
-    async with changing(
-        session, cards=[bangumi_id], downloader=await _calls_downloader(session, bangumi_id, data)
-    ):
-        answer = await _update_rule(session, bangumi_id, data)
-    if answer.status_code == 202 and on_relocate is not None:
-        on_relocate()
+    A change of title, season, year or offset is one of where the show's
+    files go and what they are called. With qBittorrent the turn writes
+    what is wanted (``services/show_edit.py``) and the settle moves and names
+    the files after it; no downloader is called. With the file ledger
+    (PikPak) it opens one RELOCATE op (``services/relocate.py``) when the
+    show has files in the library and answers 202; the ledger tick moves the
+    files and flips the rule when every file is in place. ``wake`` runs
+    either soon after."""
+    needs_lane = ledger_enabled(settings) and await _changes_files(session, bangumi_id, data)
+    async with changing(session, cards=[bangumi_id], downloader=needs_lane):
+        answer, files_to_do = await _update_rule(session, bangumi_id, data)
+    if files_to_do and wake is not None:
+        wake()
     return answer
 
 
-async def _calls_downloader(session: AsyncSession, bangumi_id: int, data: BangumiUpdate) -> bool:
-    """Whether saving ``data`` moves or renames files (read before the
-    queue; ``_update_rule`` checks again inside it)."""
+async def _changes_files(session: AsyncSession, bangumi_id: int, data: BangumiUpdate) -> bool:
+    """Whether saving ``data`` changes where files go or their names (read
+    before the queue; ``_update_rule`` checks again inside it). A relocate
+    makes the new Season folder before it opens its op, in the lane."""
     row = await BangumiRepository(session).get_by_id(bangumi_id)
     await session.commit()
-    return row is not None and _needs_downloader(row, data)
-
-
-def _needs_downloader(row, data: BangumiUpdate) -> bool:
-    location = _new_location(row, data)
-    if ledger_enabled(settings):
-        # A relocate makes the new Season folder before it opens its op.
-        return location is not None or "offset" in _bangumi_changes(row, data, None)
-    path = gen_save_path(settings.downloader.path, *location) if location else None
-    columns = _bangumi_changes(row, data, path)
-    title, season = (location[0], location[1]) if location else (row.title, row.season)
-    return (
-        "path_override" in columns
-        or row.season != season or row.title != title or "offset" in columns
-    )
+    return row is not None and (
+        _new_location(row, data) is not None or "offset" in _bangumi_changes(row, data))
 
 
 def _new_location(row, data: BangumiUpdate) -> tuple[str, int, str | None] | None:
@@ -243,123 +207,71 @@ def _new_location(row, data: BangumiUpdate) -> tuple[str, int, str | None] | Non
 
 async def _update_rule(
     session: AsyncSession, bangumi_id: int, data: BangumiUpdate
-) -> ResponseModel:
+) -> tuple[ResponseModel, bool]:
+    """The answer, and whether files are still to be moved or named."""
     bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    old_data = await bangumi_repo.get_by_id(bangumi_id)
-    if not old_data:
+    row = await bangumi_repo.get_by_id(bangumi_id)
+    if not row:
         return ResponseModel(
             status=False,
             status_code=404,
             msg_en=f"Can't find data with {bangumi_id}",
             msg_zh=f"无法找到 id {bangumi_id} 的数据",
-        )
+        ), False
 
     # Only a new title, season or year names a new folder. A form that sends
-    # them unchanged keeps the files where they are, including a folder the
-    # user picked by hand. The file ledger never pins a derived folder.
-    ledger = ledger_enabled(settings)
-    location = _new_location(old_data, data)
-    title, season, _year = location or (old_data.title, old_data.season, None)
-    path = gen_save_path(settings.downloader.path, *location) if location and not ledger else None
-    columns = _bangumi_changes(old_data, data, path)
-    series_fields = _series_changes(old_data, data)
-    if _is_stale(old_data, data, bool(columns), bool(series_fields)):
-        return _version_conflict(
-            "This bangumi was changed elsewhere. Reload the page and edit again.",
-            "该番剧已在别处被修改，请重新加载页面后再编辑。",
-        )
-    if data.version is None and _REBINDS & set(columns):
-        # Rebinding a card to another feed, or moving its files, answers
-        # what the page showed: without its version it may be another card
-        # state than the owner saw (``services/shown.py``).
-        raise shown_check.stale_view(missing=True)
-    if ledger and (location or "offset" in columns) and (
-            data.version is None or data.series_version is None):
-        # With the file ledger a title, season, year or offset edit moves
-        # the show's files (RELOCATE): it answers both versions the page
-        # showed, never a request that sent none.
+    # them unchanged keeps the files where they are, including a folder of
+    # the card's own.
+    location = _new_location(row, data)
+    columns = _bangumi_changes(row, data)
+    series_fields = _series_changes(row, data)
+    if _is_stale(row, data, bool(columns), bool(series_fields)):
+        return _changed_elsewhere(), False
+    edits_files = location is not None or "offset" in columns
+    if (data.version is None and _REBINDS & set(columns)) or (
+            edits_files and (data.version is None or data.series_version is None)):
+        # Rebinding a card to another feed, or moving and renaming the files
+        # of its show, answers what the page showed: without the versions it
+        # may be another state than the owner saw (``services/shown.py``).
         raise shown_check.stale_view(missing=True)
     if not columns and not series_fields:
-        # Nothing to save: no rename lock, no downloader call.
-        return await _saved_response(bangumi_repo, bangumi_id, old_data.title, 0)
-    if ledger:
-        if (location or "offset" in columns) and not lane_held():
-            return _version_conflict(
-                "This bangumi was changed elsewhere. Reload the page and edit again.",
-                "该番剧已在别处被修改，请重新加载页面后再编辑。",
-            )
-        return await _save_ledger_rule(
-            session, bangumi_repo, old_data, columns, series_fields, location
-        )
-    if _needs_downloader(old_data, data) and not lane_held():
-        # Another save changed the title, season or offset since this one
-        # looked: this one moves or renames now, which needs the lane.
-        return _version_conflict(
-            "This bangumi was changed elsewhere. Reload the page and edit again.",
-            "该番剧已在别处被修改，请重新加载页面后再编辑。",
-        )
-
-    async with rename_lock_guard() as lock:
-        if lock is None:
-            return ResponseModel(
-                status=False,
-                status_code=409,
-                msg_en="Rename is already in progress. Please try Apply again shortly.",
-                msg_zh="当前正在执行重命名，请稍后再试。",
-            )
-
-        # Every bangumi field the renamer puts into a file name.
-        rename_fields_changed = (
-            old_data.season != season or old_data.title != title or "offset" in columns
-        )
-
-        downloader = path_downloader(create_downloader(settings))
-
-        if "path_override" in columns:
-            match_list = await owned_hashes(torrent_repo, old_data)
-            if match_list:
-                try:
-                    async with outside_queue(session):
-                        moved = await downloader.move_torrent(
-                            match_list, columns["path_override"],
-                        )
-                except TimeoutError:
-                    moved = False
-                if not moved:
-                    # Nothing is written, so the same save names a new
-                    # folder again and retries the move.
-                    return _move_failed(old_data.save_path, columns["path_override"])
-
-        # The file move can take long; a write that landed meanwhile wins.
-        if (columns or series_fields) and not await bangumi_repo.update_if_unchanged(
-            old_data, BangumiPatch(**columns), SeriesPatch(**series_fields)
-        ):
+        return await _saved_response(bangumi_repo, bangumi_id, row.title), False
+    if not edits_files:
+        if not await bangumi_repo.update_if_unchanged(row, BangumiPatch(**columns), SeriesPatch(**series_fields)):
             await session.commit()
-            return _version_conflict(
-                "This bangumi was changed elsewhere while saving; nothing was "
-                "saved. Reload the page and edit again.",
-                "保存时该番剧已在别处被修改，未保存任何修改，请重新加载页面后再编辑。",
-            )
+            return _changed_elsewhere(), False
+        await session.commit()
+        return await _saved_response(bangumi_repo, bangumi_id, row.title), False
 
-        renamed_count = 0
-        if rename_fields_changed:
-            await torrent_repo.clear_rename_status(bangumi_id)
-            logger.info(f"[API] Cleared rename status (title/season/offset changed for bangumi {bangumi_id})")
-            await session.commit()
-
-            # Trigger immediate re-rename so renamed_at gets set right away
-            renamer = RenamerService(
-                session, rename_method=settings.bangumi_manage.rename_method
-            )
-            renamed_results = await renamer.rename_bangumi(downloader, bangumi_id)
-            renamed_count = sum(r.get("file_count", 0) for r in renamed_results)
-            logger.info(f"[API] Re-renamed {renamed_count} files for bangumi {bangumi_id}")
-        else:
-            await session.commit()
-
-        return await _saved_response(bangumi_repo, bangumi_id, title, renamed_count)
+    title, season, year = location or (row.title, row.season, str(row.year) if row.year is not None else None)
+    edit = Edit(title, season, int(year) if year else None, columns.get("offset", row.offset or 0),
+                location is not None)
+    if ledger_enabled(settings):
+        if not lane_held():
+            # Another save landed since ``update_rule`` looked: this one moves
+            # files now, which needs the lane.
+            return _changed_elsewhere(), False
+        answer = await RelocateService(
+            session, _ledger_drive(), library_path=settings.downloader.path
+        ).start(row, edit, columns, series_fields)
+        if answer.status_code not in (200, 202):
+            return answer, False
+        saved = await _saved_response(bangumi_repo, bangumi_id, title)
+        if answer.status_code == 202:
+            saved.status_code, saved.msg_en, saved.msg_zh = 202, answer.msg_en, answer.msg_zh
+            saved.data = {**(saved.data or {}), **(answer.data or {})}
+        return saved, answer.status_code == 202
+    waiting = await edit_show(
+        session, row, edit, columns, series_fields,
+        library=settings.downloader.path, method=settings.bangumi_manage.rename_method,
+    )
+    if isinstance(waiting, ResponseModel):
+        return waiting, False
+    saved = await _saved_response(bangumi_repo, bangumi_id, title)
+    if waiting:
+        saved.msg_en += f". {waiting} download(s) of the show are being moved and named."
+        saved.msg_zh += f"，正在搬移并重命名这部番的 {waiting} 个下载。"
+    return saved, waiting > 0
 
 
 def _ledger_drive():
@@ -367,60 +279,17 @@ def _ledger_drive():
     return ledger_drive(settings)
 
 
-async def _save_ledger_rule(
-    session: AsyncSession,
-    bangumi_repo: BangumiRepository,
-    row,
-    columns: dict,
-    series_fields: dict,
-    location: tuple[str, int, str | None] | None,
-) -> ResponseModel:
-    """Save a rule whose files the file ledger keeps, by ID. A change of
-    title, season, year or offset goes through ``RelocateService``: refused
-    with nothing saved, saved in the database alone when no file of the
-    show is in the library, or 202 with the RELOCATE op that moves them.
-    Other edits save as they are."""
-    if location or "offset" in columns:
-        title, season, year = location or (
-            row.title, row.season, str(row.year) if row.year is not None else None)
-        edit = Edit(title, season, int(year) if year else None, columns.get("offset", row.offset or 0),
-                    location is not None)
-        answer = await RelocateService(
-            session, _ledger_drive(), library_path=settings.downloader.path
-        ).start(row, edit, columns, series_fields)
-        if answer.status_code not in (200, 202):
-            return answer
-        saved = await _saved_response(bangumi_repo, row.id, title, 0)
-        if answer.status_code == 202:
-            saved.status_code, saved.msg_en, saved.msg_zh = 202, answer.msg_en, answer.msg_zh
-            saved.data = {**(saved.data or {}), **(answer.data or {})}
-        return saved
-    if not await bangumi_repo.update_if_unchanged(
-        row, BangumiPatch(**columns), SeriesPatch(**series_fields)
-    ):
-        await session.commit()
-        return _version_conflict(
-            "This bangumi was changed elsewhere while saving; nothing was "
-            "saved. Reload the page and edit again.",
-            "保存时该番剧已在别处被修改，未保存任何修改，请重新加载页面后再编辑。",
-        )
-    await session.commit()
-    return await _saved_response(bangumi_repo, row.id, row.title, 0)
-
-
 async def _saved_response(
-    bangumi_repo: BangumiRepository, bangumi_id: int, title: str, renamed_count: int
+    bangumi_repo: BangumiRepository, bangumi_id: int, title: str
 ) -> ResponseModel:
     """200 with the row as stored now, not as this request saw it: another
     write may have landed, and a no-op save writes nothing."""
-    msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
-    msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
     bangumi_repo.session.expire_all()
     saved = await bangumi_repo.get_by_id(bangumi_id)
     _title = saved.title if saved else title
     response = _ok(
-        f"Update rule for {_title}{msg_suffix_en}",
-        f"更新 {_title} 规則{msg_suffix_zh}",
+        f"Update rule for {_title}",
+        f"更新 {_title} 规則",
     )
     if saved:
         response.data = BangumiRead.from_row(saved).model_dump(mode="json")
@@ -778,10 +647,14 @@ async def _enable_refused(
     return None
 
 
-async def retrigger_rename(session: AsyncSession, bangumi_id: int) -> ResponseModel:
-    """Clear the card's rename statuses and run the renamer again. Refused
-    with PikPak: the ledger names a file when it places it and never sets a
-    cleared status again, so its done episodes would count as unfinished."""
+async def retrigger_rename(
+    session: AsyncSession, bangumi_id: int, wake: Callable[[], None] | None = None
+) -> ResponseModel:
+    """The settle looks at every file of the card again and puts right what
+    is not where and called what the rule says (``wake`` runs it soon).
+    Refused with PikPak: the ledger names a file when it places it and never
+    sets a cleared status again, so its done episodes would count as
+    unfinished."""
     if ledger_enabled(settings):
         return ResponseModel(
             status=False,
@@ -790,22 +663,16 @@ async def retrigger_rename(session: AsyncSession, bangumi_id: int) -> ResponseMo
             msg_en="With PikPak, episodes are named when they are placed. To rename them, edit the title, season or offset.",
             msg_zh="PikPak 的文件在入库时就已命名。要改名请修改标题、季度或偏移。",
         )
-    async with rename_lock_guard() as lock, downloader_lane(cards=[bangumi_id]):
-        if lock is None:
-            return ResponseModel(
-                status=False,
-                status_code=409,
-                msg_en="Rename is already in progress. Please try again shortly.",
-                msg_zh="当前正在执行重命名，请稍后再试。",
-            )
-
-        downloader = path_downloader(create_downloader(settings))
-        renamer = RenamerService(
-            session, rename_method=settings.bangumi_manage.rename_method
-        )
-        renamed_results = await renamer.rename_bangumi(downloader, bangumi_id, retrigger=True)
-        renamed_count = sum(r.get("file_count", 0) for r in renamed_results)
-        return _ok(
-            f"Re-rename completed, renamed {renamed_count} files",
-            f"重新重命名完成，重命名了 {renamed_count} 个文件",
-        )
+    async with serialized(session, cards=[bangumi_id]):
+        row = await BangumiRepository(session).get_by_id(bangumi_id)
+        if row is None:
+            return _not_found(bangumi_id)
+        title = row.title
+        waiting = await TorrentRepository(session).ask_to_settle([bangumi_id])
+        await session.commit()
+    if waiting and wake is not None:
+        wake()
+    return _ok(
+        f"{waiting} download(s) of {title} are being checked and renamed",
+        f"正在检查并重命名 {title} 的 {waiting} 个下载",
+    )
