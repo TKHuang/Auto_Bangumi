@@ -241,10 +241,6 @@ class Pack:
         return self.attempts[-1]
 
     @property
-    def inbox_files(self) -> int:
-        return len(self.inbox)
-
-    @property
     def answers(self) -> list[PackAction]:
         """The answers it takes now: a replace only while an episode is replaceable."""
         return [a for a in ANSWERS[self.status]

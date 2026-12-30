@@ -88,7 +88,6 @@ from module.services.ledger_executor import SETTLE_DELAYS
 from module.services.ledger_ops import Decision, LedgerOps, Result
 from module.services.legacy_binding import LegacyBinding
 from module.services.pack_view import (
-    ANSWERS,
     Pack,
     PackAction,
     PackEpisode,
@@ -230,7 +229,7 @@ class PackActions:
             # Dropped before, in another tab: what that drop kept stays.
             _, stays = await self._outcome(item, pack, counted - {f.id for f in pack.inbox})
             return _reply(item, *_all_trashed(stays), stays)
-        if PackAction.DROP not in ANSWERS[pack.status]:
+        if PackAction.DROP not in pack.answers:
             raise _Refused(Result.REFUSED, "still_downloading")
         stopped = pack.status != "waiting"
         for attempt in pack.attempts:
@@ -468,8 +467,8 @@ class PackActions:
     # Replace
 
     async def _replace(self, item: PackItem, pack: Pack) -> Decision:
-        if PackAction.REPLACE not in ANSWERS[pack.status]:
-            raise _Refused(Result.CONFLICT, "changed", f"the pack is {pack.status} now")
+        if PackAction.REPLACE not in pack.answers:
+            raise _Refused(Result.CONFLICT, "changed", f"the pack is {pack.status} and takes no replace now")
         picks = {p.slot_id: p for p in item.episodes}
         if not picks:
             raise _Refused(Result.REFUSED, "nothing_picked")
@@ -519,7 +518,7 @@ class PackActions:
             pack = await self._pack(item)
             if pack.status == "downloading" and AttemptState(pack.attempt.state) is AttemptState.ABANDONED:
                 return _reply(item, Result.DONE, "already_queued")
-            if PackAction.REDOWNLOAD not in ANSWERS[pack.status]:
+            if PackAction.REDOWNLOAD not in pack.answers:
                 raise _Refused(Result.REFUSED, "not_stopped", f"the pack is {pack.status}")
             await self._abandon(pack.attempts)
             torrent = await self.session.get(Torrent, pack.torrent.id, populate_existing=True)

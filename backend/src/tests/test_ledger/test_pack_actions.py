@@ -423,7 +423,7 @@ async def test_a_file_in_the_download_folder_that_is_not_the_download_is_kept(ow
     root_id = (await ow.attempt(attempt_id)).root_file_id
     mine = ow.drive.put_file(root_id, "my-episode.mkv", 7781, MKV)
     pack = await ow.the_pack()
-    assert pack.inbox_files == 1  # what the drop would trash
+    assert len(pack.inbox) == 1  # what the drop would trash
 
     reply = await ow.one("drop", pack)
 
@@ -433,7 +433,7 @@ async def test_a_file_in_the_download_folder_that_is_not_the_download_is_kept(ow
     assert ow.drive.nodes[recorded.file_id].trashed
     assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.GONE]
     assert await ow.excluded(torrent.id)
-    assert (await ow.the_pack()).inbox_files == 0
+    assert (await ow.the_pack()).inbox == []
 
 
 @pytest.mark.parametrize("name, size", [("Show.torrent", 24_000), (None, 7)])
@@ -989,20 +989,20 @@ async def test_a_trash_whose_reply_was_lost_is_recorded_on_the_next_press(ow, fi
 
     assert (third.result.value, third.trashed) == ("done", 1) and await ow.excluded(torrent.id)
     assert all(Placement(f.placement) is Placement.GONE for f in await ow.ledger(attempt_id))
-    assert (await ow.the_pack()).inbox_files == 0
+    assert (await ow.the_pack()).inbox == []
 
 
 async def test_the_count_to_trash_leaves_out_what_is_already_trashed(ow, woken):
     await _stopped_short(ow)
     torrent = (await ow.the_pack()).torrent
     await ow.one("drop", await ow.the_pack())
-    assert (await ow.the_pack()).inbox_files == 0
+    assert (await ow.the_pack()).inbox == []
     await ow.one("redownload", await ow.the_pack())
     await ow.partial(torrent)
 
     pack = await ow.the_pack()
 
-    assert pack.inbox_files == 1
+    assert len(pack.inbox) == 1
     assert [h["received"] for h in pack.history] == [1, 1]
 
 
@@ -1014,13 +1014,13 @@ async def test_dropping_again_trashes_the_videos_an_earlier_download_left_waitin
     await ow.one("redownload", await ow.the_pack())
     await ow.partial(torrent)
     pack = await ow.the_pack()
-    assert pack.inbox_files == 5
+    assert len(pack.inbox) == 5
 
     reply = await ow.one("drop", pack)
 
     assert (reply.result.value, reply.trashed) == ("done", 5)
     assert all(Placement(f.placement) is Placement.TRASH for f in await ow.ledger(first))
-    assert (await ow.the_pack()).inbox_files == 0
+    assert (await ow.the_pack()).inbox == []
 
 
 # A pack adds no episode to its card

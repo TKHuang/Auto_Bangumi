@@ -163,6 +163,8 @@ async def test_a_pack_left_with_a_held_file_alone_takes_no_replace(ow):
     left = await ow.the_pack()
 
     assert (left.status, left.json()["answers"]) == ("waiting", ["pack_drop"])
+    refused = await ow.one("replace", left, episodes=ow.picks(left, (2,)))
+    assert (refused.result.value, refused.code) == ("conflict", "changed")
 
 
 async def test_a_stopped_pack_can_be_dropped_or_downloaded_again(ow):
