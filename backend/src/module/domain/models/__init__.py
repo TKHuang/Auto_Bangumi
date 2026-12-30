@@ -24,6 +24,7 @@ from .ledger import (
 from .merge_history import BangumiMergeHistory
 from .mikan_ref import MikanEpisodeRef
 from .owed import (
+    DownloaderAdd,
     DownloaderRemoval,
     MikanCommand,
     MikanCommandState,
@@ -43,6 +44,7 @@ __all__ = [
     "BangumiMergeHistory",
     "CloudFile",
     "DownloadAttempt",
+    "DownloaderAdd",
     "DownloaderRemoval",
     "EpisodeSlot",
     "LedgerOp",

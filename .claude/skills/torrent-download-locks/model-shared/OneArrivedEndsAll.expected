@@ -1,0 +1,5 @@
+# The code before: a torrent that was there ended what was known of every add of
+# it, so a card deleted then did not wait for the one still on its way.
+TypeOK pass
+EveryAddIsKnown fail
+NobodysTorrent fail

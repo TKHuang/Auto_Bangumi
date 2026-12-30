@@ -30,11 +30,12 @@ from module.domain.models.episode_version import (
     SlotMember,
     VersionSwap,
 )
-from module.domain.models.owed import DownloaderRemoval
+from module.domain.models.owed import DownloaderAdd, DownloaderRemoval
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.models import BangumiCandidate
+from module.repositories.downloader_removal import FETCH_GRACE
 from module.scheduler.jobs import rename, rss_refresh
 from module.services import (
     bangumi_download,
@@ -116,7 +117,7 @@ class Desk:
     async def age(self) -> None:
         """What was sent was sent long ago."""
         async with self.sessions() as session:
-            await session.execute(update(Torrent).values(updated_at=datetime(2026, 1, 1)))
+            await session.execute(update(DownloaderAdd).values(may_arrive_until=datetime(2026, 1, 1)))
             await session.commit()
 
     async def act(self, name: str, card: int, files: bool = True):
@@ -382,6 +383,110 @@ class TestWhatAnotherCardHas:
         await desk.agree()
         assert desk.client.torrents == {}
 
+    async def waiting(self, desk, *, arrived: bool = True) -> tuple[int, int, Torrent]:
+        """Two shows: the first card has a release, or sent it, and the other
+        one waits to send the same."""
+        second = await desk.show(title="Other")
+        first = await desk.show(*([1] if arrived else []), feed=True)
+        if not arrived:
+            row = desk.row(first, 1)
+            self.served = desk.client.served.pop(row.url)
+            await desk.add(row)
+            await desk.refresh()
+        mine = await desk.one(Torrent)
+        await desk.add(Torrent(bangumi_id=second, name=mine.name, url=mine.url, hash=mine.hash))
+        return first, second, mine
+
+    async def lands(self, desk, torrent: Torrent) -> None:
+        desk.client.served[torrent.url] = self.served
+        desk.client.hold(torrent.url, SEASON)
+
+    @pytest.mark.parametrize("action", ["delete", "disable", "delete the feed"])
+    async def test_a_card_that_only_waits_for_it_has_it_once_the_other_goes(self, desk, action):
+        """Deleted before the refresh that would have found it held, it left
+        the torrent to nobody."""
+        first, second, mine = await self.waiting(desk)
+        answer = await do(desk, action, first)
+        words = answer.words()[0] if action == "delete the feed" else answer.msg_en
+        assert "another card has it too" in words
+        assert (await desk.one(Torrent, Torrent.bangumi_id == second)).downloaded
+        assert set(desk.client.torrents) == {mine.hash}
+
+        answer = await desk.act("delete_rule", second)
+        assert answer.msg_en.endswith("The downloads are removed.")
+        await desk.agree()
+        assert desk.client.torrents == {} and desk.client.disk == {}
+
+    async def test_it_goes_to_the_folder_of_the_card_that_has_it_now(self, desk):
+        first, second, mine = await self.waiting(desk)
+        assert (await desk.act("disable_rule", first)).status
+        await desk.tick()
+        await desk.tick()
+        assert desk.files() == [] and desk.files(f"{LIBRARY}/Other/Season 1") == ["Show S01E01.mkv"]
+        row = await desk.one(Torrent, Torrent.bangumi_id == second)
+        assert (row.rename_status, row.pikpak_cloud_path) == (RenameStatus.DONE, f"{LIBRARY}/Other/Season 1")
+        assert not (await desk.one(Torrent, Torrent.bangumi_id == first)).downloaded
+
+    @pytest.mark.parametrize("action", ["delete", "delete, files kept", "disable", "leave out"])
+    @pytest.mark.parametrize("then", ["the other goes too", "the other stays"])
+    async def test_one_on_its_way_arrives_for_the_card_that_waits(self, desk, action, then):
+        first, second, mine = await self.waiting(desk, arrived=False)
+        if action == "leave out":
+            async with desk.sessions() as session, serialized(session):
+                await download_removal.leave_out(session, [mine.hash], first, rss_id=None)
+                await session.commit()
+        elif action == "delete, files kept":
+            assert (await desk.act("delete_rule", first, files=False)).status
+        else:
+            assert (await do(desk, action, first)).status
+        if then == "the other goes too":
+            answer = await desk.act("delete_rule", second)
+            assert "may still arrive" in answer.msg_en
+        await self.lands(desk, mine)
+        await desk.tick()
+        await desk.tick()
+        if then == "the other goes too":
+            assert desk.client.torrents == {} and desk.client.disk == {}
+        else:
+            assert desk.files(f"{LIBRARY}/Other/Season 1") == ["Show S01E01.mkv"]
+            assert (await desk.one(Torrent, Torrent.bangumi_id == second)).downloaded
+
+    async def test_one_put_away_in_a_card_is_the_other_ones_alone(self, desk, monkeypatch):
+        monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
+        first = await desk.show(1)
+        await desk.add(desk.row(first, 1, group="Other"))
+        await desk.refresh()
+        qbittorrent._last_rename = float("-inf")
+        await desk.tick()
+        member = await desk.one(SlotMember, SlotMember.hold_reason == HoldReason.OTHER_GROUP)
+        mine = await desk.one(Torrent, Torrent.id == member.torrent_id)
+        second = await desk.show(title="Else")
+        await desk.add(Torrent(bangumi_id=second, name=mine.name, url=mine.url, hash=mine.hash))
+
+        assert (await desk.keep_current(member.slot_id, member.id)).data["removal"] == "shared"
+        assert mine.hash in desk.client.torrents
+        assert (await desk.act("delete_rule", second)).msg_en.endswith("The downloads are removed.")
+        assert mine.hash not in desk.client.torrents and desk.files() == ["Show S01E01.mkv"]
+
+    async def test_one_put_away_and_gone_is_not_handed_to_a_card_that_waits(self, desk, monkeypatch):
+        """The first card's row says downloaded so that nothing sends it again."""
+        monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
+        second = await desk.show(title="Else")
+        first = await desk.show(1)
+        await desk.add(desk.row(first, 1, group="Other"))
+        await desk.refresh()
+        qbittorrent._last_rename = float("-inf")
+        await desk.tick()
+        member = await desk.one(SlotMember, SlotMember.hold_reason == HoldReason.OTHER_GROUP)
+        gone = await desk.one(Torrent, Torrent.id == member.torrent_id)
+        assert (await desk.keep_current(member.slot_id, member.id)).data["removal"] == "done"
+        await desk.add(Torrent(bangumi_id=second, name=gone.name, url=gone.url, hash=gone.hash))
+
+        assert (await desk.act("delete_rule", first)).status
+        assert not (await desk.one(Torrent)).downloaded
+        await desk.refresh()
+        assert (await desk.one(Torrent)).downloaded and set(desk.client.torrents) == {gone.hash}
+
     async def test_a_card_that_takes_the_torrent_before_the_removal_ran_downloads_it_again(self, desk, between):
         card, other = await desk.show(1), await desk.show(title="Other")
         (old,) = await desk.rows(Torrent)
@@ -556,7 +661,7 @@ class TestAFetchThatEndsLate:
         url, served = row.url, desk.client.served.pop(row.url)
         await desk.add(row)
         await desk.refresh()
-        look, now = desk.qb.held, download_removal._now
+        look, now = desk.qb.held, download_removal.utc_now
 
         async def then_it_comes(*args, **kwargs):
             """The last moment a fetch may end passes before the answer is used."""
@@ -564,7 +669,7 @@ class TestAFetchThatEndsLate:
             if url not in desk.client.served:
                 desk.client.served[url] = served
                 desk.client.hold(url, SEASON)
-            monkeypatch.setattr(download_removal, "_now", lambda: now() + download_removal.FETCH_GRACE)
+            monkeypatch.setattr(download_removal, "utc_now", lambda: now() + FETCH_GRACE)
             return there
 
         monkeypatch.setattr(desk.qb, "held", then_it_comes)
@@ -697,9 +802,6 @@ class TestKeepCurrent:
         torrent = await desk.one(Torrent, Torrent.id == member.torrent_id)
         desk.client.torrents_delete(delete_files=True, torrent_hashes=[torrent.hash])
         desk.files()
-        async with desk.sessions() as session, serialized(session):
-            await session.execute(update(Torrent).values(updated_at=datetime(2026, 1, 1)))
-            await session.commit()
         answer = await desk.keep_current(member.slot_id, member.id)
         assert answer.status_code == 200 and answer.data["removal"] == "absent"
         await self.settled(desk, member)

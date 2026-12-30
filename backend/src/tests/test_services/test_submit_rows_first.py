@@ -8,7 +8,6 @@ rename job."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -83,9 +82,7 @@ async def rows(desk: Desk) -> dict[str, Torrent]:
 
 async def long_after(desk: Desk) -> None:
     """What was sent was sent long ago."""
-    async with desk.sessions() as session:
-        await session.execute(update(Torrent).values(updated_at=datetime(2026, 1, 1)))
-        await session.commit()
+    await desk.age()
 
 
 async def heal(desk: Desk) -> None:

@@ -11,7 +11,7 @@ import enum
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, Enum, Integer, String, text
+from sqlalchemy import Boolean, DateTime, Enum, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -19,12 +19,29 @@ from .base import Base
 _NOW = text("(strftime('%Y-%m-%d %H:%M:%f','now'))")
 
 
+class DownloaderAdd(Base):
+    """The adds of a torrent that may still bring it to qBittorrent: up to 5.1
+    it answers before it fetched the link. The one place that says so, whoever
+    asked for them and whatever became of the rows since
+    (``repositories/downloader_removal.py``)."""
+
+    __tablename__ = "downloader_add"
+
+    info_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    may_arrive_until: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    """The last moment the newest of them may."""
+    several: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    """It was asked for while an earlier one could still arrive: when the
+    torrent is there, nobody can tell which of them brought it."""
+
+
 class DownloaderRemoval(Base):
     """A torrent qBittorrent has to delete, and the files the owner decided
     about (``services/download_removal.py``). Done before the same hash is
     looked up or submitted again. The row goes once the torrent and these
-    files read gone, or once the torrent came for a row that wants it again:
-    while that one is on its way, nothing is deleted."""
+    files read gone and no add can bring it any more (``DownloaderAdd``), or
+    once the torrent came for a row that wants it again: while that one is on
+    its way, nothing is deleted."""
 
     __tablename__ = "downloader_removal"
 
@@ -34,9 +51,6 @@ class DownloaderRemoval(Base):
     folders: Mapped[str] = mapped_column(String, nullable=False)
     """JSON: where AutoBangumi put it. A torrent of this hash in none of them
     and not in AutoBangumi's category is the owner's own."""
-    may_arrive_until: Mapped[Optional[datetime]] = mapped_column(DateTime)
-    """Until then a torrent qBittorrent does not hold may still come. None:
-    qBittorrent was seen holding it."""
     files: Mapped[Optional[str]] = mapped_column(String)
     """JSON: the full path of each of its files, written before the first
     delete. None: qBittorrent was not seen holding it yet."""

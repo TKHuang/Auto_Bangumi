@@ -84,6 +84,7 @@ def test_domain_models_package_registers_all_tables():
         "bangumi_merge_history",
         "cloud_file",
         "download_attempt",
+        "downloader_add",
         "downloader_removal",
         "episode_slot",
         "jellyfin_title_change",

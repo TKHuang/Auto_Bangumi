@@ -1,0 +1,5 @@
+backend/src/module/services/download_submit.py
+backend/src/module/services/download_removal.py
+backend/src/module/repositories/downloader_removal.py
+backend/src/module/repositories/torrent.py
+backend/src/module/domain/models/owed.py

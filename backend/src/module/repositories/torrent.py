@@ -37,6 +37,7 @@ from module.domain.models.torrent import (
 from module.domain.value_objects import TrackedTorrent
 from module.repositories.batching import in_chunks
 from module.repositories.downloader_removal import (
+    DownloaderAddRepository,
     DownloaderRemovalRepository,
     owed_hashes,
 )
@@ -272,12 +273,20 @@ class TorrentRepository:
         return 2 if torrent.downloaded else int(torrent.state is TorrentState.DOWNLOADING)
 
     @classmethod
+    def _knows(cls, torrent: Torrent) -> tuple[int, bool, bool]:
+        """How much a row says of its download, to compare rows of the same
+        torrent: how far it is, then whether it is the row the settle goes by
+        (``settlers``), which alone is told where the torrent is by now."""
+        return (cls.progress(torrent), torrent.rename_error != RenameError.SHARED.value,
+                torrent.renamed_at is not None)
+
+    @classmethod
     def take_over(cls, kept: Torrent, gone: Torrent, *, download: bool = True) -> dict[str, tuple]:
         """Inside a turn: a torrent has two rows and ``gone`` goes. ``kept``
         takes over what it does not know itself: the owner's pick; what the
         feed said of it when it is the hidden row of a pick (``pick``); and the
-        download when ``gone`` is further with it: that it was sent or is
-        there, in which folder and since when, for the settle to look at
+        download when ``gone`` knows more of it (``_knows``): that it was sent
+        or is there, in which folder and since when, for the settle to look at
         again. One the owner left out of the card stays out. ``download``:
         False with PikPak, whose downloads are attempts of ``gone``. What
         changed, column: (before, after)."""
@@ -289,7 +298,7 @@ class TorrentRepository:
             new |= {"state": TorrentState.PENDING, "name": gone.name, "url": gone.url, "homepage": gone.homepage}
         if kept.bangumi_id is None and kept.pikpak_cloud_path is None and gone.pikpak_cloud_path is not None:
             new["pikpak_cloud_path"] = gone.pikpak_cloud_path
-        if download and cls.progress(gone) > cls.progress(kept):
+        if download and cls.progress(gone) and cls._knows(gone) > cls._knows(kept):
             new |= cls._download_of(gone)
         changed = {c: (getattr(kept, c), value) for c, value in new.items() if getattr(kept, c) != value}
         for column, (_, value) in changed.items():
@@ -314,6 +323,32 @@ class TorrentRepository:
         the same torrent, says it is now, or gone when that one waits."""
         for column, value in cls._download_of(other).items():
             setattr(row, column, value)
+
+    async def hand_over(self, torrents: Collection[Torrent], owner_ids: set[int]) -> None:
+        """Inside a turn in the downloader lane: the cards ``owner_ids`` give
+        up these downloads, which stay for the cards
+        ``get_hashes_owned_elsewhere`` tells of. Each of those has the torrent
+        from now on, where it is or on its way as the row that knows most
+        says, also one that only waited to send it. A release that was put
+        away is no download to give. What a row that gives it up said of its
+        file is over."""
+        owners = await self._owners_elsewhere([t.hash for t in torrents], owner_ids)
+        gone: set[int] = set()
+        for chunk in in_chunks([t.id for t in torrents]):
+            gone.update(await self.session.scalars(select(Torrent.id).where(Torrent.id.in_(chunk), self._file_went())))
+        for torrent in torrents:
+            for owner in owners if torrent.id not in gone else ():
+                if owner.hash == torrent.hash and self._knows(torrent) > self._knows(owner):
+                    self.say_download_of(owner, torrent)
+        await self.session.flush()
+        await self._update([t.id for t in torrents], renamed_at=None, renamed_file_count=None)
+
+    async def row_of_a_card(self, info_hash: str, *, there: bool) -> Optional[int]:
+        """The row of a card that has this torrent: on its way for it, or
+        ``there`` (the downloader holds it)."""
+        rows = [t for t in await self._owners_elsewhere([info_hash], set())
+                if self.progress(t) == 1 or there and self.progress(t)]
+        return max(rows, key=self._knows).id if rows else None
 
     async def take_collected(self, torrent_ids: Collection[int]) -> set[int]:
         """Inside a turn in the downloader lane: the cards of these rows have
@@ -759,28 +794,43 @@ class TorrentRepository:
         """Of these hashes those a bangumi outside ``owner_ids`` has too: it
         downloaded or sent the torrent, or the next send takes it for that
         one. One whose filter rejects it, or that is off or waits for review,
-        only lists it: kept for that one, the torrent would be nobody's.
+        only lists it, and one that put it away has it no more
+        (``_file_went``): kept for that one, the torrent would be nobody's.
+        A removal that keeps it says so on the rows (``hand_over``).
 
         One info-hash can have a row under two bangumi (unique key is
         (hash, bangumi_id)). They share one downloader task and its files.
         """
-        from module.domain.models.bangumi import Bangumi
-        normalized = self._norm_list(hashes)
-        if not normalized:
-            return set()
-        has = or_(Torrent.downloaded.is_(True), Torrent.state == TorrentState.DOWNLOADING)
-        rows = await self.session.execute(
-            select(Torrent.hash, Torrent.name, Torrent.picked, Bangumi.filter, has.label("has"))
-            .outerjoin(Bangumi, Bangumi.id == Torrent.bangumi_id)
-            .where(
-                Torrent.hash.in_(normalized),
-                Torrent.bangumi_id.is_not(None),
-                Torrent.bangumi_id.not_in(owner_ids),
-                Torrent.state != TorrentState.EXCLUDED,
-                or_(has, and_(self._waits_to_be_sent(), self._subscribable(Bangumi))),
-            ))
-        return {row.hash for row in rows
-                if row.has or row.picked or not excludes_by_filter(row.name, row.filter)}
+        return {torrent.hash for torrent in await self._owners_elsewhere(hashes, owner_ids)}
+
+    async def _owners_elsewhere(self, hashes: Collection[str], owner_ids: set[int]) -> list[Torrent]:
+        """The rows ``get_hashes_owned_elsewhere`` goes by."""
+        has = or_(Torrent.state == TorrentState.DOWNLOADING, and_(Torrent.downloaded.is_(True), ~self._file_went()))
+        found: list[Torrent] = []
+        for chunk in in_chunks(self._norm_list(list(hashes))):
+            rows = await self.session.execute(
+                select(Torrent, Bangumi.filter, has.label("has"))
+                .outerjoin(Bangumi, Bangumi.id == Torrent.bangumi_id)
+                .where(
+                    Torrent.hash.in_(chunk),
+                    Torrent.bangumi_id.is_not(None),
+                    Torrent.bangumi_id.not_in(owner_ids),
+                    Torrent.state != TorrentState.EXCLUDED,
+                    or_(has, and_(self._waits_to_be_sent(), self._subscribable(Bangumi))),
+                ).order_by(Torrent.id).execution_options(populate_existing=True))
+            found += [torrent for torrent, filter_, has_it in rows
+                      if has_it or torrent.picked or not excludes_by_filter(torrent.name, filter_)]
+        return found
+
+    @staticmethod
+    def _file_went():
+        """The release was put away or replaced, and its files with it. Its
+        row says downloaded still, so that nothing sends it again."""
+        versions = select(SlotMember.id).where(SlotMember.torrent_id == Torrent.id)
+        return and_(
+            Torrent.rename_status == RenameStatus.DONE,
+            versions.where(SlotMember.file_state == MemberFileState.TRASHED).exists(),
+            ~versions.where(SlotMember.file_state != MemberFileState.TRASHED).exists())
 
     async def get_hashes_downloaded_by(
         self, hashes: list[str], owner_ids: set[int]
@@ -986,8 +1036,8 @@ class TorrentRepository:
         written = result.rowcount == 1
         if written and values.get("downloaded"):
             # Named before its send was confirmed: it is no longer on the way.
-            await self._update([row_id], Torrent.state == TorrentState.DOWNLOADING, state=TorrentState.PENDING)
-            await DownloaderRemovalRepository(self.session).wanted([row_id])
+            if await self._update([row_id], Torrent.state == TorrentState.DOWNLOADING, state=TorrentState.PENDING):
+                await self._arrived([row_id])
         return written
 
     async def get_downloadable(self) -> list[Torrent]:
@@ -1032,22 +1082,48 @@ class TorrentRepository:
 
     async def mark_sending(self, torrent_ids: Collection[int], save_path: str) -> None:
         """Before a send: these rows, wanted in this very turn
-        (``to_send``), are on their way to ``save_path``. What an earlier add
-        may still bring of them stays known (``DownloaderRemovalRepository``)."""
+        (``to_send``), are on their way to ``save_path``, and an add of each
+        may bring it from now on, beside what earlier ones still may
+        (``DownloaderAddRepository``)."""
         await self._begin(torrent_ids, state=TorrentState.DOWNLOADING, pikpak_cloud_path=save_path,
                           moving_to=None)
+        await DownloaderAddRepository(self.session).asked(await self._hashes_of(torrent_ids))
 
     async def mark_held(self, torrent_ids: Collection[int], save_path: Optional[str] = None) -> None:
         """Inside a turn in the downloader lane: the downloader holds these
         torrents, so they are downloaded and nothing of them is owed or
         collected without their card any more. A row that names no folder yet
-        names ``save_path``."""
+        names the one the torrent is in, as a row that has it already says,
+        else ``save_path``."""
         await self.take_collected(torrent_ids)
-        values: dict = {"downloaded": True, "state": TorrentState.PENDING}
-        if save_path is not None:
-            values["pikpak_cloud_path"] = func.coalesce(Torrent.pikpak_cloud_path, save_path)
-        await self._begin(torrent_ids, **values)
+        await self._begin(torrent_ids, downloaded=True, state=TorrentState.PENDING)
+        for row in await self.shown_among(torrent_ids) if save_path is not None else ():
+            if row.pikpak_cloud_path is None:
+                known = await self._told_where(row)
+                row.pikpak_cloud_path, row.moving_to = known or (save_path, None)
+        await self.session.flush()
+        await self._arrived(torrent_ids)
+
+    async def _told_where(self, torrent: Torrent) -> Optional[tuple[str, Optional[str]]]:
+        """The folder another row of this torrent that has it names, and the
+        one it is to be moved to."""
+        rows = (await self.session.execute(select(Torrent).where(
+            Torrent.hash == torrent.hash, Torrent.id != torrent.id, Torrent.downloaded.is_(True),
+            Torrent.pikpak_cloud_path.is_not(None), ~self._file_went()).order_by(Torrent.id))).scalars().all()
+        best = max(rows, key=self._knows, default=None)
+        return None if best is None else (best.pikpak_cloud_path, best.moving_to)
+
+    async def _arrived(self, torrent_ids: Collection[int]) -> None:
+        """The torrents of these rows are there, and wanted."""
         await DownloaderRemovalRepository(self.session).wanted(torrent_ids)
+        await DownloaderAddRepository(self.session).over(await self._hashes_of(torrent_ids))
+
+    async def _hashes_of(self, torrent_ids: Collection[int]) -> list[str]:
+        found: list[str] = []
+        for chunk in in_chunks(torrent_ids):
+            found += await self.session.scalars(
+                select(Torrent.hash).where(Torrent.id.in_(chunk), Torrent.hash.is_not(None)))
+        return found
 
     async def mark_unsent(self, torrent_ids: Collection[int]) -> None:
         """A send these rows were on the way of did not arrive: they wait to
@@ -1063,11 +1139,14 @@ class TorrentRepository:
         await self._update(torrent_ids, Torrent.bangumi_id.is_(None), Torrent.state != TorrentState.DOWNLOADING,
                            Torrent.downloaded == False, pikpak_cloud_path=save_path)  # noqa: E712
 
-    async def _update(self, torrent_ids: Collection[int], *conditions, **values) -> None:
+    async def _update(self, torrent_ids: Collection[int], *conditions, **values) -> int:
+        """How many rows were written."""
+        written = 0
         for chunk in in_chunks(torrent_ids):
-            await self.session.execute(
+            written += (await self.session.execute(
                 update(Torrent).where(Torrent.id.in_(chunk), *conditions).values(**values)
-                .execution_options(synchronize_session="fetch"))
+                .execution_options(synchronize_session="fetch"))).rowcount
+        return written
 
     async def _with_owner(self, torrent_id: int, waits):
         from sqlalchemy.orm import joinedload

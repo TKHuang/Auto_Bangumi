@@ -22,14 +22,14 @@ backfill, re-download) writes its rows first, then calls ``send``:
 4. **Confirm.** ``downloaded`` is written only once qBittorrent holds the
    torrent (``confirm_sent``): up to 5.1 it answers "Ok." before it fetched a
    ``.torrent``. A refused one that is not there waits again at once: a
-   torrent qBittorrent has is refused too. One sent and still not held after
-   ``FETCH_GRACE`` waits to be sent again. The refresh and every rename tick
-   run it.
+   torrent qBittorrent has is refused too. One sent and still not held waits
+   to be sent again once no add can bring it any more
+   (``DownloaderAddRepository``). The refresh and every rename tick run it.
 
 So a torrent waits, is sent or is held, and only the rows say which:
 ``Stand`` reads them, and is all an answer may tell. A row no bangumi owns (a
 collect of a show not saved) names the folder it goes to and waits like any
-other.
+other; when a card has its torrent already, the card's row stands for it.
 
 With PikPak the refresh's inbox dispatch sends the rows
 (``scheduler/jobs/rss_refresh.py``) and ``send`` only names them.
@@ -38,10 +38,9 @@ With PikPak the refresh's inbox dispatch sends the rows
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,9 +48,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.mutation import downloader_lane, outside_queue, serialized
 from module.conf import settings
 from module.domain.models.torrent import TorrentState
+from module.repositories.downloader_removal import DownloaderAddRepository, utc_now
 from module.repositories.torrent import TorrentRepository
 from module.services.download_removal import (
-    FETCH_GRACE,
     FINISH_NOW,
     Came,
     finish_downloader_removals,
@@ -86,12 +85,16 @@ class Stand:
     """Its link did not tell which torrent it is."""
     already: frozenset[int] = frozenset()
     """Of ``held``, those the downloader had before this send."""
+    a_cards: frozenset[int] = frozenset()
+    """Rows of cards that had a torrent already which was asked for without
+    one."""
     silent: bool = False
     """The downloader gave no answer, so this send asked it no more."""
 
     def __add__(self, other: "Stand") -> "Stand":
         return Stand(self.held | other.held, self.sent | other.sent, self.waiting | other.waiting,
-                     self.nameless | other.nameless, self.already | other.already, self.silent or other.silent)
+                     self.nameless | other.nameless, self.already | other.already, self.a_cards | other.a_cards,
+                     self.silent or other.silent)
 
     @property
     def open(self) -> int:
@@ -122,6 +125,7 @@ class Stand:
 @dataclass(frozen=True)
 class _Row:
     id: int
+    card: Optional[int]
     hash: str
     url: str
     save_path: str
@@ -174,9 +178,10 @@ async def send(session: AsyncSession, downloader: DownloaderProtocol, torrent_id
         return stand
     async with downloader_lane(), serialized(session):
         sent = await _send(session, path_downloader(downloader), ids)
+        ids = list(dict.fromkeys(sent.a_cards.get(i, i) for i in ids))
         stand = await _stand(repo, ids, already=sent.already, unanswered=sent.unanswered)
         await session.commit()
-    return replace(stand, silent=sent.silent)
+    return replace(stand, a_cards=frozenset(sent.a_cards.values()), silent=sent.silent)
 
 
 @dataclass(frozen=True)
@@ -185,6 +190,9 @@ class _Sent:
     """The rows whose torrent was held before."""
     unanswered: frozenset[int] = frozenset()
     """The row whose add got no answer."""
+    a_cards: Mapping[int, int] = field(default_factory=dict)
+    """By the row of a collect without a card that went, the card's row that
+    has its torrent."""
     silent: bool = False
 
 
@@ -192,6 +200,8 @@ async def _send(session: AsyncSession, downloader: PathDownloaderProtocol, ids: 
     """In the lane and the queue."""
     repo = TorrentRepository(session)
     hashes = {torrent_id: row.hash for torrent_id in ids if (row := await _to_send(repo, torrent_id))}
+    # One that is there now was brought by an earlier add, not by the owner.
+    ours = await DownloaderAddRepository(session).coming(list(hashes.values()), utc_now())
     await session.commit()
     if not hashes:
         return _Sent()
@@ -202,13 +212,12 @@ async def _send(session: AsyncSession, downloader: PathDownloaderProtocol, ids: 
     if any(fate.came is Came.UNCONFIRMED for fate in removed.values()):
         logger.warning("[Submit] nothing sent: the downloader still has to delete some of these torrents")
         return _Sent()
-    # One that is there now was brought by an earlier add, not by the owner.
-    ours = {info_hash for info_hash, fate in removed.items() if fate.came is Came.ARRIVING}
 
     already: set[int] = set()
     asked: list[int] = []
     refused: set[int] = set()
     unanswered: set[int] = set()
+    a_cards: dict[int, int] = {}
     for torrent_id in hashes:
         # The owner may have turned the card off, left the release out or
         # moved the folder while the downloader answered: what is sent is
@@ -217,7 +226,15 @@ async def _send(session: AsyncSession, downloader: PathDownloaderProtocol, ids: 
         if row is None:
             await session.commit()
             continue
-        if row.hash in held:
+        there = row.hash in held
+        if row.card is None and (kept := await repo.row_of_a_card(row.hash, there=there)) is not None:
+            await (repo.mark_held if there else repo.take_collected)([kept])
+            await session.commit()
+            a_cards[row.id] = kept
+            if there:
+                already.add(kept)
+            continue
+        if there:
             if row.hash not in ours:
                 already.add(row.id)
             await repo.mark_held([row.id], row.save_path)
@@ -237,7 +254,7 @@ async def _send(session: AsyncSession, downloader: PathDownloaderProtocol, ids: 
             refused.add(row.id)
     if asked:
         await confirm_sent(session, downloader, asked, refused=refused)
-    return _Sent(frozenset(already), frozenset(unanswered), silent=bool(unanswered))
+    return _Sent(frozenset(already), frozenset(unanswered), a_cards, silent=bool(unanswered))
 
 
 async def _to_send(repo: TorrentRepository, torrent_id: int) -> Optional[_Row]:
@@ -245,7 +262,7 @@ async def _to_send(repo: TorrentRepository, torrent_id: int) -> Optional[_Row]:
     if (found := await repo.to_send(torrent_id)) is None:
         return None
     row, folder = found
-    return _Row(row.id, row.hash, row.url, folder)
+    return _Row(row.id, row.bangumi_id, row.hash, row.url, folder)
 
 
 async def _stand(
@@ -274,9 +291,9 @@ async def confirm_sent(
 ) -> None:
     """Mark downloaded the sent rows (of ``torrent_ids``, when given) whose
     torrent qBittorrent holds. A row it does not hold waits to be sent again
-    ``FETCH_GRACE`` after it was sent, or at once when its add was refused
-    (``refused``). A downloader that does not answer leaves them all as they
-    are, but for the refused ones: that was an answer.
+    once no add can bring its torrent any more, or at once when its add was
+    refused (``refused``). A downloader that does not answer leaves them all as
+    they are, but for the refused ones: that was an answer.
 
     With PikPak every one waits again: it was sent to the qBittorrent used
     before. That asks nobody, so it never waits for the lane: a refresh that
@@ -289,20 +306,19 @@ async def confirm_sent(
             await session.commit()
         return
     async with downloader_lane(), serialized(session):
-        rows = [(t.id, t.hash, t.updated_at.replace(tzinfo=None)) for t in await repo.sent(torrent_ids)]
+        rows = {t.id: t.hash for t in await repo.sent(torrent_ids)}
+        # Read before the downloader is asked: a torrent that comes while it
+        # answers is still on its way.
+        coming = await DownloaderAddRepository(session).coming([h for h in rows.values() if h], utc_now())
         await session.commit()
         if not rows:
             return
-        # Taken before the downloader is asked: a torrent that comes while it
-        # answers is still on its way.
-        sent_before = datetime.now(timezone.utc).replace(tzinfo=None) - FETCH_GRACE
-        held = await _held(session, path_downloader(downloader), [h for _, h, _ in rows if h])
-        if held is None:
-            await repo.mark_unsent(refused)
-        else:
-            await repo.mark_held([i for i, h, _ in rows if h in held])
-            await repo.mark_unsent([
-                i for i, h, at in rows if h not in held and (i in refused or at <= sent_before)])
+        held = await _held(session, path_downloader(downloader), [h for h in rows.values() if h])
+        await repo.mark_held([i for i, h in rows.items() if h in (held or ())])
+        not_there = {i: h for i, h in rows.items() if held is None or h not in held}
+        await DownloaderAddRepository(session).over([h for i, h in not_there.items() if i in refused and h])
+        await repo.mark_unsent([
+            i for i, h in not_there.items() if i in refused or held is not None and h not in coming])
         await session.commit()
 
 

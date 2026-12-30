@@ -315,6 +315,66 @@ async def test_a_merge_after_a_move_without_an_answer_keeps_whose_it_is(rig, und
     assert rig.disk() == {f"{show}/Season 1/{show} S01E01.mkv": "v1"}
 
 
+async def both_have_it(rig) -> tuple[int, int, int, int]:
+    """Two shows with one torrent, which has no category any more. The first
+    named its file; the other one found it held. Both cards and their rows."""
+    [first] = await rig.show("Alias")
+    [second] = await rig.show()
+    v1 = await rig.release(first, NAME.format(ep=1), label="v1")
+    await rig.tick()
+    (await held(rig, v1)).category = ""
+    async with rig.maker() as s:
+        row = await s.get(Torrent, v1)
+        other = Torrent(bangumi_id=second, name=row.name, url=row.url, hash=row.hash, mikan_subgroup_id=1)
+        s.add(other)
+        await s.commit()
+        assert other.id in (await send(s, rig.downloader, [other.id])).held
+    await ticks(rig)
+    return first, second, v1, other.id
+
+
+async def test_a_row_that_finds_its_torrent_held_names_the_folder_it_is_in(rig):
+    _, _, v1, other = await both_have_it(rig)
+    assert (await rig.torrent(other)).pikpak_cloud_path == (await held(rig, v1)).folder
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["where it was found", "moved since"])
+async def test_a_merge_of_two_cards_that_both_have_it_keeps_where_it_is(rig, edited):
+    """The kept row named the folder it would have been sent to: the torrent
+    read as the owner's own."""
+    loser, winner, _, other = await both_have_it(rig)
+    title = "Alias"
+    if edited:
+        title = "Second"
+        assert (await rig.edit(loser, official_title=title)).status_code == 200
+        await ticks(rig)
+    assert rig.disk() == {f"{title}/Season 1/{title} S01E01.mkv": "v1"}
+
+    async with rig.maker() as s:
+        history = await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    assert rig.disk() == {OFFICIAL: "v1"} and await rig.status(other) == DONE
+
+    async with rig.maker() as s:
+        await undo_and_commit(s, history_id=history.id, undone_by="owner")
+    await ticks(rig)
+    assert rig.disk() == {f"{title}/Season 1/{title} S01E01.mkv": "v1"}
+    assert await rig.status(other) == ("conflict", None, "shared")
+    [row] = [t for t in await rig.torrents() if t.bangumi_id == loser]
+    assert await rig.status(row.id) == DONE and row.downloaded and (await rig.torrent(other)).downloaded
+
+
+async def test_a_card_deleted_leaves_the_other_one_where_the_torrent_is(rig):
+    loser, _, _, other = await both_have_it(rig)
+    assert (await rig.edit(loser, official_title="Second")).status_code == 200
+    await ticks(rig)
+    async with rig.maker() as s:
+        shown = Shown(cards={loser: (await rig.card(loser)).version})
+        assert "another card has it too" in (await bangumi_rules.delete_rule(s, loser, True, shown)).msg_en
+    await ticks(rig)
+    assert rig.disk() == {OFFICIAL: "v1"} and await rig.status(other) == DONE
+
+
 async def test_a_download_of_an_older_program_names_its_folder_before_the_first_edit(rig, monkeypatch):
     monkeypatch.setattr(program, "AsyncSessionLocal", rig.maker)
     monkeypatch.setattr(settings.downloader, "type", "qbittorrent")

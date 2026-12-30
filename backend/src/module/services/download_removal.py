@@ -29,12 +29,16 @@ With qBittorrent it is one ``downloader_removal`` row per hash no other card
 has. ``finish_downloader_removals`` takes only what AutoBangumi put there
 (``HeldTorrent.ours``, by the folders the row names); a torrent of that hash
 the owner has elsewhere stays. It writes the files of the torrent into the
-row, then deletes it, and drops the row once torrent and files read gone. On a
-disk that is away nothing reads gone: such a removal waits for it, and keeps
-back none of another disk (``_reachable``). Files that stay on the disk after
-qBittorrent let the torrent go wait for the owner (``left_files``). The rename
-tick runs it, and so does every path that looks up or submits the same hash
-again, first.
+row, then deletes it, and drops the row once torrent and files read gone and no
+add can bring the torrent any more (``DownloaderAddRepository``). On a disk that
+is away nothing reads gone: such a removal waits for it, and keeps back none of
+another disk (``_reachable``). Files that stay on the disk after qBittorrent let
+the torrent go wait for the owner (``left_files``). The rename tick runs it, and
+so does every path that looks up or submits the same hash again, first.
+
+A torrent another card has too, or waits to send, stays, and is that card's
+from the turn on: its row says so (``TorrentRepository.hand_over``), and this
+card's files went all the same.
 
 A disable with files queues the torrents whose files go to be downloaded
 again, for the day the card is enabled (``_wanted_back``).
@@ -57,7 +61,6 @@ import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import func, select
@@ -94,8 +97,10 @@ from module.domain.models.torrent import (
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.downloader_removal import (
+    DownloaderAddRepository,
     DownloaderRemovalRepository,
     Removal,
+    utc_now,
 )
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
@@ -117,10 +122,6 @@ logger = logging.getLogger(__name__)
 
 FINISH_NOW = 30.0
 """Seconds a request goes on removing after its turn; a tick does the rest."""
-FETCH_GRACE = timedelta(minutes=5)
-"""How long after a torrent was sent qBittorrent may still be fetching its
-URL (up to 5.1 it answers before the fetch): until then a torrent it does not
-hold may still come."""
 
 
 # Refusals
@@ -323,15 +324,19 @@ def _ledger_ops(session: AsyncSession) -> LedgerOps:
 
 
 async def _decide_downloader(
-    session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int], *, arrived: bool = False
+    session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int]
 ) -> tuple[Owed, set[int], list[int]]:
-    """What is owed, the torrents that were sent and whose files go, and the
-    versions they are. ``arrived``: qBittorrent was just seen holding them."""
+    """What is owed, the torrents that were sent and whose files these cards
+    have no more, and the versions they are. A torrent that stays for another
+    card is that card's from now on."""
+    repo = TorrentRepository(session)
     mine, shared = await _downloader_share(session, torrents, card_ids)
-    taken = {t.id for t in mine if _was_sent(t)}
-    await _owe(session, mine, arrived=arrived)
-    await TorrentRepository(session).put_away(taken)
-    members = await EpisodeVersionRepository(session).member_ids([t.id for t in mine])
+    given = [t for t in torrents if t.hash in shared and _was_sent(t)]
+    await repo.hand_over(given, set(card_ids))
+    taken = {t.id for t in (*mine, *given) if _was_sent(t)}
+    await _owe(session, mine)
+    await repo.put_away(taken)
+    members = await EpisodeVersionRepository(session).member_ids([t.id for t in (*mine, *given)])
     return Owed(hashes=tuple(dict.fromkeys(t.hash for t in mine)), other_cards=len(shared)), taken, members
 
 
@@ -353,19 +358,13 @@ async def _downloader_share(
     return [t for t in known if t.hash not in shared and (_was_sent(t) or t.hash not in collected)], shared
 
 
-async def _owe(session: AsyncSession, torrents: Sequence[Torrent], *, arrived: bool = False) -> None:
-    """Inside a turn: qBittorrent has to delete these torrents. One that was
-    sent and not seen there yet may still come (``arrived``: it did); a row's
-    last change is never before its torrent was sent."""
+async def _owe(session: AsyncSession, torrents: Sequence[Torrent]) -> None:
+    """Inside a turn: qBittorrent has to delete these torrents, those an add
+    may still bring too (``DownloaderAddRepository``)."""
     cards: dict[int, Bangumi] = await BangumiRepository(session).get_by_ids(
         {t.bangumi_id for t in torrents if t.bangumi_id is not None})
-    removals = []
-    for t in torrents:
-        on_its_way = not arrived and not t.downloaded and t.state is TorrentState.DOWNLOADING
-        removals.append(Removal(
-            t.hash, t.name or t.hash, folders_named(t, cards.get(t.bangumi_id)),
-            t.updated_at.replace(tzinfo=None) + FETCH_GRACE if on_its_way else None))
-    await DownloaderRemovalRepository(session).decide(removals)
+    await DownloaderRemovalRepository(session).decide([
+        Removal(t.hash, t.name or t.hash, folders_named(t, cards.get(t.bangumi_id))) for t in torrents])
 
 
 async def _wanted_back(session: AsyncSession, torrent_ids: Collection[int]) -> set[int]:
@@ -388,7 +387,7 @@ async def remove_to_download_again(session: AsyncSession, torrent: Torrent) -> N
     again. Its old task and files go before ``send`` sends it. A version of
     it keeps its place in its episode, in use or not, and one that was put
     away can be picked again. The caller queues the row after this: until
-    then the row says whether its torrent is still on its way."""
+    then the row names the folder its torrent is in."""
     if torrent.hash:
         await TorrentRepository(session).take_collected([torrent.id])
         await _owe(session, [torrent])
@@ -399,15 +398,14 @@ async def remove_to_download_again(session: AsyncSession, torrent: Torrent) -> N
         await versions.set_file_state(member_id, MemberFileState.PENDING)
 
 
-async def remove_put_away(session: AsyncSession, torrent: Torrent, *, held: bool) -> Owed:
+async def remove_put_away(session: AsyncSession, torrent: Torrent) -> Owed:
     """Inside a turn that holds the downloader lane, with qBittorrent: the
     owner keeps the file in use over this release, which goes with its files;
     no settle and no swap takes it up any more. It stays when another card
-    has the torrent too (``other_cards``). ``held``: qBittorrent was seen
-    holding it in this lane, so no fetch can still bring it."""
+    has the torrent too (``other_cards``)."""
     repo = TorrentRepository(session)
     await repo.take_collected([torrent.id])
-    owed, _, members = await _decide_downloader(session, [torrent], [torrent.bangumi_id], arrived=held)
+    owed, _, members = await _decide_downloader(session, [torrent], [torrent.bangumi_id])
     await _files_go(session, members)
     await repo.put_away([torrent.id])
     return owed
@@ -430,11 +428,6 @@ def _normalized(hashes: Iterable[str]) -> list[str]:
     return [h for h in dict.fromkeys(map(normalize_hash, hashes)) if h is not None]
 
 
-def _now() -> datetime:
-    """UTC, naive as SQLite gives it back."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 # Do
 
 
@@ -445,7 +438,8 @@ class Came(enum.Enum):
     UNCONFIRMED = "unconfirmed"
     """The downloader still has it, or gave no answer: a tick goes on."""
     ARRIVING = "arriving"
-    """Not there, and it may still come: then it goes too."""
+    """Not there, or not any more, and an add may still bring it: then it goes
+    too."""
     OWNERS = "owners"
     """The torrent of this hash is the owner's own: it stays."""
     SHARED = "shared"
@@ -543,11 +537,11 @@ class Left:
              "还没有删除 {n} 个种子：qBittorrent 在它们的文件夹里看不到任何文件，硬盘可能没有连接。"
              "等能看到那个文件夹后，AutoBangumi 会删除它们。如果是你自己清空了文件夹，请在 qBittorrent 里移除这些种子。"),
             (self.arriving,
-             "1 torrent is not in qBittorrent yet; if it still arrives in the next minutes, it is deleted "
-             "with its files.",
-             "{n} torrents are not in qBittorrent yet; if one still arrives in the next minutes, it is deleted "
-             "with its files.",
-             "有 {n} 个种子还没有到达 qBittorrent；如果几分钟内到达，会连同文件一起删除。"),
+             "1 torrent was sent to qBittorrent and may still arrive there in the next minutes; it is deleted with "
+             "its files then.",
+             "{n} torrents were sent to qBittorrent and may still arrive there in the next minutes; they are deleted "
+             "with their files then.",
+             "有 {n} 个种子已送往 qBittorrent，几分钟内可能还会到达；到达后会连同文件一起删除。"),
             (self.downloads,
              "1 download is still running; its files go once it ends.",
              "{n} downloads are still running; their files go once they end.",
@@ -657,8 +651,8 @@ async def finish_downloader_removals(
     """Delete the torrents qBittorrent still has to (of ``hashes`` only, when
     given) with their files, and say what each came to. While one is
     ``UNCONFIRMED`` nothing may look up or submit it. The row of a torrent
-    qBittorrent does not hold stays until a fetch can no longer bring it
-    (``may_arrive_until``), or until it came for a row that wants it again.
+    qBittorrent does not hold stays until no add can bring it any more, or
+    until it came for a row that wants it again.
     Without ``hashes`` the files that stayed earlier are looked at again
     too."""
     if ledger_enabled(settings):
@@ -672,6 +666,8 @@ async def finish_downloader_removals(
             async with serialized(session):
                 owed = await repo.owed(asked)
                 stayed = await repo.left() if asked is None else []
+                if asked is None:
+                    await DownloaderAddRepository(session).forget(utc_now())
                 await session.commit()
             qb = path_downloader(downloader)
             fates: dict[str, Fate] = {}
@@ -679,9 +675,9 @@ async def finish_downloader_removals(
             async def delete(rows: Sequence[Removal]) -> None:
                 fates.update(await _delete_owed(session, qb, rows, deadline))
 
-            for row in await _reachable(session, owed, delete):
+            for row in await _reachable(session, qb, owed, delete, deadline):
                 fates[row.info_hash] = Fate(Came.UNCONFIRMED, away=True)
-            await _reachable(session, stayed, lambda rows: _look_again(session, qb, rows, deadline))
+            await _reachable(session, qb, stayed, lambda rows: _look_again(session, qb, rows, deadline), deadline)
             return fates
     except Exception as exc:
         await session.rollback()
@@ -697,11 +693,14 @@ def _asking(session: AsyncSession, deadline: float):
 
 
 async def _reachable(
-    session: AsyncSession, rows: Sequence[Removal], run: Callable[[Sequence[Removal]], Awaitable[None]]
+    session: AsyncSession, downloader: PathDownloaderProtocol, rows: Sequence[Removal],
+    run: Callable[[Sequence[Removal]], Awaitable[None]], deadline: float,
 ) -> list[Removal]:
     """``run`` for ``rows`` in one go; when a disk of one of them is away, for
-    those of each folder alone, so that one keeps back nothing of another.
-    Returns the rows that wait for their disk."""
+    those of each place alone, so that one keeps back nothing of another. The
+    place is what was read, never the folders a row names: the one qBittorrent
+    has the torrent in, and those of the files it had. Returns the rows that
+    wait for their disk."""
     if not rows:
         return []
     try:
@@ -710,13 +709,15 @@ async def _reachable(
     except LibraryAway as e:
         await session.rollback()
         logger.warning("[removal] %s; what waits there goes on once it is seen", e)
-    by_folder: dict[tuple[str, ...], list[Removal]] = defaultdict(list)
+    async with _asking(session, deadline):
+        folder_of = {torrent.hash.lower(): torrent.save_path for torrent in await downloader.torrents_info([])}
+    by_place: dict[tuple[Optional[str], frozenset[str]], list[Removal]] = defaultdict(list)
     for row in rows:
-        by_folder[row.folders].append(row)
-    if len(by_folder) == 1:
+        by_place[folder_of.get(row.info_hash), frozenset(map(posixpath.dirname, row.files or ()))].append(row)
+    if len(by_place) == 1:
         return list(rows)
     waiting: list[Removal] = []
-    for part in by_folder.values():
+    for part in by_place.values():
         try:
             await run(part)
         except LibraryAway:
@@ -730,19 +731,21 @@ async def _delete_owed(
 ) -> dict[str, Fate]:
     """One pass over the rows, in the lane: look, write down which files go,
     delete, look again, and end the rows that are done."""
-    repo = DownloaderRemovalRepository(session)
+    repo, adds = DownloaderRemovalRepository(session), DownloaderAddRepository(session)
     # Taken before the downloader is asked: a torrent that comes while it
     # answers is still owed.
-    asked_at = _now()
+    asked_at = utc_now()
     rows = {row.info_hash: row for row in owed}
     async with _asking(session, deadline):
         held = await downloader.held(list(rows), {h: row.folders for h, row in rows.items()})
     # The files of one on its way to another folder are between the two.
     moving = {h for h, torrent in held.items() if torrent.moving}
     ours = [h for h in rows if h in held and h not in moving and held[h].ours]
-    rows |= {h: replace(rows[h], may_arrive_until=None).with_files(held[h].paths) for h in ours}
+    rows |= {h: rows[h].with_files(held[h].paths) for h in ours}
     async with serialized(session):
         await repo.save([rows[h] for h in ours])
+        await adds.over([h for h, torrent in held.items() if torrent.ours])
+        coming = await adds.coming(list(rows), asked_at)
         await session.commit()
     earlier = {path for h, row in rows.items() if h not in ours for path in row.files or ()}
     async with _asking(session, deadline):
@@ -756,17 +759,18 @@ async def _delete_owed(
         h, files = row.info_hash, set(row.files or ())
         if h in done.held or h in moving:
             return Fate(Came.UNCONFIRMED)
-        if h not in held and row.may_arrive_until and row.may_arrive_until > asked_at:
+        owners = h in held and h not in ours
+        if h in coming and not owners:
             return Fate(Came.ARRIVING)
         if there & files:
             return Fate(Came.STAYED, tuple(sorted(there & files)))
-        if h in held and h not in ours:
+        if owners:
             return Fate(Came.OWNERS)
         return Fate(Came.SHARED if h in ours and files & done.shared else Came.GONE)
 
     fates = {h: fate(row) for h, row in rows.items()}
     async with serialized(session):
-        await repo.save([replace(rows[h], files=found.files, may_arrive_until=None, left_at=asked_at)
+        await repo.save([replace(rows[h], files=found.files, left_at=asked_at)
                          for h, found in fates.items() if found.came is Came.STAYED])
         await repo.close([h for h, found in fates.items() if found.came in (Came.GONE, Came.OWNERS, Came.SHARED)])
         await session.commit()

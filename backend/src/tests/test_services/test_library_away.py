@@ -300,6 +300,27 @@ async def test_a_removal_that_waits_for_its_disk_holds_up_no_other(rig, goes):
     assert rig.disk() == {"Third/Season 1/Third S01E01.mkv": "third"} and await owed(rig) == []
 
 
+async def test_a_removal_goes_by_the_disk_the_torrent_is_on(rig, goes):
+    """The rows name one folder. One of the torrents was moved to another disk
+    in qBittorrent, and stays AutoBangumi's by its category."""
+    [card] = await rig.show()
+    ids = await rig.episodes(card, 1, 2, 3)
+    await rig.tick()
+    rig.client.settle()
+    elsewhere = (await rig.torrent(ids[1])).hash
+    rig.client.torrents_set_location("/media/Show/Season 1", [elsewhere])
+    goes("/media")
+
+    answer = await delete(rig, card)
+    assert answer.status and "1 torrent is not deleted yet" in answer.msg_en, answer.msg_en
+    assert rig.disk() == {} and list(rig.client.torrents) == [elsewhere] == await owed(rig)
+    await ticks(rig)
+    assert await owed(rig) == [elsewhere]
+    rig.client.back()
+    await rig.tick()
+    assert rig.disk() == {} and rig.client.torrents == {} and await owed(rig) == []
+
+
 @pytest.mark.parametrize("nth", range(1, 5))
 @pytest.mark.parametrize("how", ["times out before", "times out after", "dies after"])
 async def test_a_removal_cut_off_while_the_disk_is_away_loses_no_file(rig, how, nth):

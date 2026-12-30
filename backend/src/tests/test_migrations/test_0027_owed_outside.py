@@ -248,12 +248,17 @@ def test_0027_down_refuses_while_something_is_owed(tmp_path, owed, sql):
 
 
 @pytest.mark.integration
-def test_0027_down_does_not_wait_for_a_mikan_request_of_a_choice_that_is_over(tmp_path):
+@pytest.mark.parametrize("sql", [
+    "INSERT INTO mikan_command(login_id, mikan_bangumi_id, wanted, local, state, sent_at)"
+    " VALUES ('login', 3519, 'unsubscribed', '{}', 'over', '2026-12-30 12:00:00')",
+    "INSERT INTO downloader_add(info_hash, may_arrive_until, several)"
+    " VALUES ('" + "a" * 40 + "', '2026-12-30 12:00:00', 0)",
+], ids=["a Mikan request of a choice that is over", "an add of a torrent nobody gave up"])
+def test_0027_down_does_not_wait_for_what_nobody_owes(tmp_path, sql):
     db, _ = _seeded(tmp_path)
     _alembic(tmp_path, "upgrade", HEAD)
     with closing(_connect(db)) as con, con:
-        con.execute("INSERT INTO mikan_command(login_id, mikan_bangumi_id, wanted, local, state, sent_at)"
-                    " VALUES ('login', 3519, 'unsubscribed', '{}', 'over', '2026-12-30 12:00:00')")
+        con.execute(sql)
 
     _alembic(tmp_path, "downgrade", BEFORE)
 

@@ -44,8 +44,8 @@
                      was committed stays
    Confirm: services/download_submit.py confirm_sent, in every refresh and
      rename tick: a row on its way is downloaded once held, and owes nothing
-     then; one still not held FETCH_GRACE after its send waits again (no fetch
-     brings it any more)
+     then; one still not held waits again once no add can bring it any more
+     (DownloaderAddRepository: FETCH_GRACE after the last one)
    Disable, delete, bury or re-create with files: services/bangumi_rules.py
    and the others that call services/download_removal.py
      Decide          removing(...): one turn in the lane. It turns the card
@@ -94,7 +94,8 @@
    A task's folder is the save path of the bangumi it was submitted for
    (Folder(b) == b). A submit of a hash the downloader already holds leaves
    that task where it is and reports success; the model takes it that a fetch
-   still under way for the hash is that same task. recorded is
+   still under way for the hash is that same task (model-shared/ has the
+   earlier add that lands after a later one). recorded is
    torrent.downloaded, sent the rows on their way, recFolder
    torrent.pikpak_cloud_path. RecordsOnlyHeld = FALSE is the code before
    (downloaded on the answer "Ok."), NamesFolderFirst = FALSE too (nothing
@@ -103,8 +104,9 @@
    Not here: a row no bangumi owns (a collect of a show not saved: it waits
    and is sent as the row of a card that is always on, and goes when a card
    has the torrent, take_collected), a card in review (it is off here), a hash
-   two cards share and the merge of its two rows into one (take_over, and
-   _restore for its undo; test_submit_ends.py), which releases of an episode
+   two cards share (model-shared/) and the merge of its two rows into one
+   (take_over, and _give_back for its undo; test_submit_ends.py,
+   test_whose_torrent.py), which releases of an episode
    a disable queues again (backend/src/tests/test_services/
    test_downloader_removal.py); several torrents in one send (each is marked
    and added on its own, as here); PikPak (model-inbox/, file-ledger). *)

@@ -515,7 +515,7 @@ class TestWhatTheAnswerSays:
 
         answer = await desk.act("delete_rule", card)
 
-        assert REMOVED not in answer.msg_en and "still arrives" in answer.msg_en
+        assert REMOVED not in answer.msg_en and "may still arrive" in answer.msg_en
         assert "清除" not in answer.msg_zh and "到达" in answer.msg_zh
         assert len(await desk.rows(DownloaderRemoval)) == 1
 
@@ -572,7 +572,7 @@ class TestWhatTheAnswerSays:
         answer = await desk.keep_current(held.slot_id, held.id)
 
         assert answer.status_code == 200 and answer.data["removal"] == "pending"
-        assert "no file was deleted" not in answer.msg_en and "still arrives" in answer.msg_en
+        assert "no file was deleted" not in answer.msg_en and "may still arrive" in answer.msg_en
 
     async def test_keep_current_of_a_shared_torrent_ends_its_conflict(self, desk):
         card = await desk.show(1)

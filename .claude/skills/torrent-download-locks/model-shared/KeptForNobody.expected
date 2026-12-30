@@ -1,0 +1,6 @@
+# The code before: a torrent stayed for a card that only waited to send it, and
+# no row said so. That card left it out, or was deleted with its files kept, and
+# nobody had the torrent.
+TypeOK pass
+EveryAddIsKnown pass
+NobodysTorrent fail

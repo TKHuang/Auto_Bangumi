@@ -160,6 +160,10 @@ class ShowRig:
         async with self.maker() as s:
             return await s.get(Torrent, torrent_id)
 
+    async def torrents(self) -> list[Torrent]:
+        async with self.maker() as s:
+            return list((await s.execute(select(Torrent).order_by(Torrent.id))).scalars())
+
     async def status(self, torrent_id: int) -> tuple[str, str | None, str | None]:
         row = await self.torrent(torrent_id)
         return row.rename_status.value, row.rename_conflict_target, row.rename_error

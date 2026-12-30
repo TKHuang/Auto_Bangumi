@@ -1040,7 +1040,7 @@ async def _put_away(
         return refused
     if refused := await _not_its_own(repo, torrent, slot, season, seen, held):
         return refused
-    owed = await remove_put_away(session, torrent, held=seen.away in held)
+    owed = await remove_put_away(session, torrent)
     await repo.clear_hold(target.id, (await repo.get_member(target.id, fresh=True)).version)
     await _pin_active_if_same_line(repo, slot_id, answered.reason)
     return torrent.name, owed

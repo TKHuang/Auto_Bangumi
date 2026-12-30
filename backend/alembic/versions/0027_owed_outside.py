@@ -15,6 +15,8 @@ half done (``.scratch/decide-then-do/spec.md``):
 * ``ledger_step.scope``: what a PURGE step may touch, frozen when the op
   opened (JSON): the rows it was read from may go in that same turn. Part of
   the step's plan, so ``ledger_step_frozen_edit`` guards it too.
+* ``downloader_add``: until when an add of a torrent may still bring it to
+  qBittorrent, which answers before it fetched the link.
 * ``downloader_removal``: a torrent qBittorrent has to delete, where
   AutoBangumi put it and which files it had; one whose files are still on the
   disk after qBittorrent let the torrent go (``left_at``) waits for the owner.
@@ -48,7 +50,9 @@ pin keeps versions of the show unmanaged, as before.
 The downgrade refuses while anything is owed: the program of 0026 would
 forget it. It drops ``picked`` (the filter decides again) and ``moving_to``
 (that program looks for nothing by it), and makes ``standby`` ``pending``, as
-that program wrote it. Rolling back is not downgrading a live
+that program wrote it. An add that may still arrive (``downloader_add``) owes
+nothing by itself: the row it was asked for knows it, or a removal is owed.
+Rolling back is not downgrading a live
 database: stop the service and restore the pre-upgrade binary together with
 its cold database backup.
 """
@@ -141,11 +145,16 @@ def upgrade() -> None:
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
     _freeze_edit(" OR NEW.scope IS NOT OLD.scope")
     op.create_table(
+        "downloader_add",
+        sa.Column("info_hash", sa.String(), primary_key=True),
+        sa.Column("may_arrive_until", sa.DateTime(), nullable=False),
+        sa.Column("several", sa.Boolean(), nullable=False),
+    )
+    op.create_table(
         "downloader_removal",
         sa.Column("info_hash", sa.String(), primary_key=True),
         sa.Column("name", sa.String(), nullable=False),
         sa.Column("folders", sa.String(), nullable=False),
-        sa.Column("may_arrive_until", sa.DateTime(), nullable=True),
         sa.Column("files", sa.String(), nullable=True),
         sa.Column("left_at", sa.DateTime(), nullable=True),
     )
@@ -185,6 +194,7 @@ def downgrade() -> None:
                                             server_default=sa.text("0")))
     op.drop_table("mikan_command")
     op.drop_table("downloader_removal")
+    op.drop_table("downloader_add")
     op.execute("DROP TRIGGER ledger_step_frozen_edit")
     op.execute("ALTER TABLE ledger_step DROP COLUMN scope")
     _freeze_edit("")

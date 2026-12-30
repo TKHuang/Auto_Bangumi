@@ -96,6 +96,7 @@ GUARDED_TABLES = frozenset({
     "ledger_op",
     "ledger_step",
     "legacy_bind_candidate",
+    "downloader_add",
     "downloader_removal",
     "mikan_command",
 })

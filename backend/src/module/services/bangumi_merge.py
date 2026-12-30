@@ -8,7 +8,9 @@ single chokepoint that:
   2. Moves every torrent on `loser_id` to `winner_id`, dropping any that
      would violate the (hash, bangumi_id) UNIQUE on the winner side: the
      winner's own row takes over the owner's pick and, with qBittorrent, the
-     download that was sent or is there (`TorrentRepository.take_over`). Of a
+     download when the row that goes knows more of it: only that one was sent
+     or is there, or it is the one the settle told where the torrent is
+     (`TorrentRepository.take_over`). Of a
      release the owner left out of the winner, what is on its way is to be
      removed: no card has it any more.
   3. With qBittorrent, has the settle put the files of the moved torrents
@@ -33,7 +35,7 @@ from module.concurrency.mutation import downloader_lane, serialized
 from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
-from module.domain.models.torrent import Torrent, TorrentState
+from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.merge_history import BangumiMergeHistoryRepository
@@ -87,6 +89,8 @@ def _read_back(column: str, value):
     """A column of a torrent as the history (JSON) has it."""
     if column == "state":
         return TorrentState(value)
+    if column == "rename_status":
+        return RenameStatus(value)
     return datetime.fromisoformat(value) if column == "renamed_at" and value else value
 
 
@@ -97,11 +101,14 @@ files anew."""
 
 _DOWNLOAD = ("state", "downloaded", "pikpak_cloud_path", "moving_to", "renamed_at", "renamed_file_count")
 
+_NAMING = ("renamed_at", "renamed_file_count", "rename_status", "rename_conflict_target", "rename_error")
+"""What a row says of the names of its files."""
+
 _KEPT = "kept"
 """In a dropped torrent's entry: the winner's row that stands for it, the
 columns of that row the merge changed, each ``[before, after]``, and whether
-the download went over with them (``moved``; an entry from before that was
-done has none)."""
+it had no download before and has that one now (``moved``; an entry from
+before that was done has none)."""
 
 
 def _union_groups(winner_json: Optional[str], loser_json: Optional[str]) -> str:
@@ -386,13 +393,19 @@ class BangumiMergeService:
     async def _give_back(self, row: Torrent, kept: dict) -> None:
         """What the winner's row took over from the dropped one goes back: the
         download wherever it is now, anything else where it is still what the
-        merge wrote. A release the winner has a download of its own of stays
-        with it as it is."""
+        merge wrote. A release both cards had stays with both, where it is
+        now; the one that named its files before the merge does so again."""
         moved = kept.get("moved", False) and not ledger_enabled(settings)
         if moved:
             await self._slots.leave_slots([row.id])
             await self._torrent_repo.queue_again([row.id])
         elif self._torrent_repo.progress(row):
+            if "renamed_at" in kept["changed"]:
+                await self._slots.leave_slots([row.id])
+                await self._torrent_repo.settle_again([row.id])
+                for column in _NAMING:
+                    if column in kept["changed"]:
+                        setattr(row, column, _read_back(column, kept["changed"][column][0]))
             return
         for column, (before, after) in kept["changed"].items():
             if column in _RESTORED and (

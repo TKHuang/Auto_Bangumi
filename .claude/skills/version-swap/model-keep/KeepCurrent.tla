@@ -26,7 +26,7 @@
      Record       it is read back: nothing is owed any more once torrent and
                   file are gone; a file still there is listed for the owner
                   (left: left_files); a torrent that may still come stays
-                  owed (may_arrive_until)
+                  owed (downloader_add)
      Lost         no answer: it stays owed
      Answer       what the owner reads: done, still on its way out, or that
                   a file of it stays

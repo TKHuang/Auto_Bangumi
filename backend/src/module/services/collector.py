@@ -208,6 +208,16 @@ def _open(outcomes: list[SubscribeOutcome], left: Left) -> dict | None:
     return data | left.data() or None
 
 
+def _a_cards(count: int) -> tuple[str, str]:
+    """What the answer to a collect without a card says of the torrents a card
+    has already, in English and Chinese."""
+    if not count:
+        return "", ""
+    return (" 1 of them is on a saved card already and stays there." if count == 1
+            else f" {count} of them are on saved cards already and stay there.",
+            f"其中 {count} 个已在已保存的番剧卡片中，仍归那张卡片。")
+
+
 def _card_changed(title: str) -> ResponseModel:
     return ResponseModel(
         status=False,
@@ -442,6 +452,7 @@ class SeasonCollectorService:
             )
 
         stand = await send(session, downloader, torrent_ids)
+        a_card_en, a_card_zh = _a_cards(len(stand.a_cards))
         if not stand.open:
             if not stand.held:
                 return _card_changed(_title)
@@ -449,15 +460,15 @@ class SeasonCollectorService:
                 return ResponseModel(
                     status=True,
                     status_code=200,
-                    msg_en=f"All episodes for {_title} already in download client.",
-                    msg_zh=f"{_title} 的所有剧集已在下载客户端中。",
+                    msg_en=f"All episodes for {_title} already in download client.{a_card_en}",
+                    msg_zh=f"{_title} 的所有剧集已在下载客户端中。{a_card_zh}",
                 )
             logger.info(f"Collections of {_title} Season {_season} completed.")
             return ResponseModel(
                 status=True,
                 status_code=200,
-                msg_en=f"Collections of {_title} Season {_season} completed.",
-                msg_zh=f"收集 {_title} 第 {_season} 季完成。",
+                msg_en=f"Collections of {_title} Season {_season} completed.{a_card_en}",
+                msg_zh=f"收集 {_title} 第 {_season} 季完成。{a_card_zh}",
             )
         msg_en, msg_zh = stand.words()
         # With PikPak waiting for the next refresh is the normal course.
@@ -465,8 +476,8 @@ class SeasonCollectorService:
         return ResponseModel(
             status=not untaken,
             status_code=502 if untaken else 200,
-            msg_en=f"Collections of {_title} Season {_season} are saved. {msg_en}",
-            msg_zh=f"{_title} 第 {_season} 季已保存。{msg_zh}",
+            msg_en=f"Collections of {_title} Season {_season} are saved. {msg_en}{a_card_en}",
+            msg_zh=f"{_title} 第 {_season} 季已保存。{msg_zh}{a_card_zh}",
             data={"waiting": stand.open},
         )
 
