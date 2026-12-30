@@ -2,7 +2,7 @@
 
 Every path that takes downloads away with their files (a card or a feed
 deleted, a rule disabled with its files, a card buried, a feed's cards
-re-created, a submit rolled back) goes through here:
+re-created) goes through here:
 
 1. **Decide.** The queue turn (``removing``) that takes the rows away or
    turns the cards off also writes what has to go outside
@@ -70,7 +70,12 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.owed import DownloaderRemoval
-from module.domain.models.torrent import RenameStatus, Torrent, normalize_hash
+from module.domain.models.torrent import (
+    RenameStatus,
+    Torrent,
+    TorrentState,
+    normalize_hash,
+)
 from module.domain.value_objects import ResponseModel
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
@@ -191,7 +196,9 @@ async def decide_removal(
     else:
         owed, taken = await _decide_downloader(session, shown, card_ids)
     if queue_again:
-        await TorrentRepository(session).queue_again(await _wanted_back(session, taken))
+        repo = TorrentRepository(session)
+        await repo.unpick([t.id for t in shown])
+        await repo.queue_again(await _wanted_back(session, taken))
     return owed
 
 
@@ -241,7 +248,8 @@ async def _decide_downloader(
         changed_at = _now() - FETCH_GRACE if arrived else t.updated_at.replace(tzinfo=None)
         sent[hashes[t.id]] = max(changed_at, sent.get(hashes[t.id], changed_at))
     await _owe(session, sent)
-    return Owed(hashes=tuple(sent)), {t.id for t in mine if t.downloaded}
+    return Owed(hashes=tuple(sent)), {
+        t.id for t in mine if t.downloaded or t.state is TorrentState.DOWNLOADING}
 
 
 async def _owe(session: AsyncSession, sent: dict[str, datetime]) -> None:
@@ -271,23 +279,9 @@ async def _wanted_back(session: AsyncSession, torrent_ids: Collection[int]) -> s
     return {t for t in torrent_ids if t not in versions or any(versions[t])}
 
 
-async def remove_submitted(session: AsyncSession, hashes: Sequence[str], card_ids: Collection[int]) -> Owed:
-    """Inside a turn, with qBittorrent: what was sent of these hashes for
-    ``card_ids`` is taken back. A hash another card has too stays; the cards'
-    own rows of the others wait for the downloader again."""
-    repo = TorrentRepository(session)
-    shared = await repo.get_hashes_owned_elsewhere(list(hashes), set(card_ids))
-    mine = [h for h in _normalized(hashes) if h not in shared]
-    await _owe(session, dict.fromkeys(mine, _now()))
-    await repo.queue_again((await session.execute(
-        select(Torrent.id).where(Torrent.hash.in_(mine), Torrent.bangumi_id.in_(list(card_ids)),
-                                 Torrent.downloaded.is_(True)))).scalars().all())
-    return Owed(hashes=tuple(mine))
-
-
 async def remove_to_download_again(session: AsyncSession, torrent: Torrent) -> None:
     """Inside a turn, with qBittorrent: the owner downloads this torrent
-    again. Its old task and files go before ``submit`` sends it, and a
+    again. Its old task and files go before ``send`` sends it, and a
     version of it that was put away can be picked again."""
     if torrent.hash:
         await _owe(session, {torrent.hash: _now()})

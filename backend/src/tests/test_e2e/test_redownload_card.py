@@ -31,6 +31,7 @@ from module.domain.models.ledger import CloudFile
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.services import card_status
+from tests.fake_qbittorrent import holds_what_it_takes
 from tests.test_e2e.conftest import add_non_aggregate_rss, get_all_bangumi
 from tests.test_e2e.test_bangumi_crud import _sql
 from tests.test_ledger.test_manual_redownload_wake import (  # noqa: F401
@@ -97,7 +98,8 @@ class TestPikPak:
 @pytest.mark.e2e
 class TestQBittorrent:
     def test_the_card_drops_the_episode_at_once_however_the_old_torrent_seeds(self, authed_client):
-        client, _mock_dl, _ = authed_client
+        client, mock_dl, _ = authed_client
+        holds_what_it_takes(mock_dl)
         add_non_aggregate_rss(client)
         bangumi_id = get_all_bangumi(client).json()[0]["id"]
         _sql("update torrent set downloaded = 1, renamed_at = '2026-01-01 00:00:00' where bangumi_id = ?",

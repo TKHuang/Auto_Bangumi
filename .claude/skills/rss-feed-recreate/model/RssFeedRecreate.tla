@@ -20,8 +20,9 @@
                      rename tick, or the submit of the same torrent: the
                      files go, the debt is paid
      SubFinish       set_status("Success"), commit, release the lock
-     SubFail         except -> undo_submitted, _mark_rss_error ("Error"),
-                     release the lock
+     SubFail         except -> _mark_rss ("Error"), release the lock; the
+                     cards and torrent rows already stored stay, and a later
+                     refresh sends what still waits
      FilesFirst      the code before (OneTurn = FALSE): the old files were
                      deleted, then a later turn replaced the cards, and was
                      refused when they had changed meanwhile

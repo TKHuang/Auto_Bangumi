@@ -2,11 +2,11 @@
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import downloader_lane, serialized
+from module.concurrency.mutation import serialized
 from module.concurrency.seen import NETWORK_TIMEOUT, Seen, look, still
 from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi
@@ -17,7 +17,7 @@ from module.mikan.parser import (
 from module.network.request_contents import RequestContent
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_submit import mark_submitted, submit, undo_submitted
+from module.services.download_submit import send, waiting_words
 from module.services.downloader.interface import DownloaderProtocol
 
 logger = logging.getLogger(__name__)
@@ -26,16 +26,24 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class BackfillResult:
     ok: bool
+    """The torrents the bangumi takes are stored (or there was nothing to
+    take)."""
     message: str
+    message_zh: str = ""
     count: int = 0
+    """Torrents the downloader took."""
     all_filtered: bool = False
-    added: list[str] = field(default_factory=list)
+    waiting: int = 0
+    """Stored torrents the downloader did not take; a later refresh sends
+    them."""
 
 
 _CHANGED = BackfillResult(
     ok=False,
     message="The bangumi changed while its feed was read; nothing was downloaded",
+    message_zh="读取订阅源期间番剧发生了变化，没有下载任何内容。",
 )
+_NOT_FOUND = BackfillResult(ok=False, message="Bangumi not found", message_zh="找不到该番剧。")
 
 
 class RSSEngine:
@@ -186,24 +194,17 @@ class RSSEngine:
         session: AsyncSession,
         downloader: DownloaderProtocol,
         bangumi_id: int,
-        included_hashes: list[str] | None = None,
         pending_filter: str | None = None,
     ) -> BackfillResult:
         """Download all episodes for bangumi (collection/backfill).
 
-        Fetch the bangumi's feed outside the change queue and the lane,
-        then in the downloader lane: READ in a queue turn (the bangumi must
-        still be the one the feed was fetched for, ``concurrency/seen.py``,
-        else nothing happens), NETWORK through ``submit``, then a SHORT
-        WRITE in the next queue turn, after the same check. So a delete or
-        move of the bangumi waits for this submit and sees it recorded, one
-        that came first is seen here, and a bangumi that was disabled,
-        deleted, moved to another feed or replaced while its feed was read
-        gets nothing. No DB write lock is held during the slow downloader
-        call, and rows the downloader rejects stay undownloaded for the next
-        RSS refresh to retry. If the SHORT WRITE fails or the bangumi
-        changed while the downloader answered, the torrents this call added
-        to the downloader (not ones it already held) are removed again.
+        Fetch the bangumi's feed outside the change queue, then write the rows
+        first, in one turn: the bangumi must still be the one the feed was
+        fetched for (``concurrency/seen.py``), else nothing happens; every
+        torrent its filter lets through or the owner picked is stored, and
+        ``eps_collect`` with them. Then ``send``
+        (``services/download_submit.py``) hands the waiting ones to the
+        downloader; what it does not take, the next refresh sends.
 
         With ``pending_filter``, a bangumi whose torrents the filter rejects
         all of is set to pending review with that filter, in the same queue
@@ -213,7 +214,7 @@ class RSSEngine:
         """
         bangumi = await BangumiRepository(session).get_by_id(bangumi_id)
         if not bangumi:
-            return BackfillResult(ok=False, message="Bangumi not found")
+            return _NOT_FOUND
         rss_link = bangumi.rss_link
         seen = await look(session, cards=[bangumi_id])
         await session.commit()
@@ -235,35 +236,57 @@ class RSSEngine:
             all_torrents = await asyncio.to_thread(_fetch)
 
         if not all_torrents:
-            return BackfillResult(ok=False, message="No torrents found in RSS feed")
-
-        async with downloader_lane(cards=[bangumi_id]), serialized(session):
-            if not await still(session, seen):
-                return _CHANGED
-            return await RSSEngine._download_locked(
-                session, downloader, bangumi_id, all_torrents, included_hashes, seen,
-                pending_filter,
+            return BackfillResult(
+                ok=False, message="No torrents found in RSS feed", message_zh="订阅源里没有找到种子。"
             )
 
+        async with serialized(session, cards=[bangumi_id]):
+            if not await still(session, seen):
+                return _CHANGED
+            stored = await RSSEngine._store(session, bangumi_id, all_torrents, pending_filter)
+            await session.commit()
+        if isinstance(stored, BackfillResult):
+            return stored
+        if not stored:
+            return BackfillResult(ok=True, message="No new torrents to download", message_zh="没有需要下载的新种子。")
+
+        sent = await send(session, downloader, stored)
+        count = len(stored) - len(sent.waiting)
+        if not sent.waiting:
+            return BackfillResult(
+                ok=True, count=count,
+                message=f"Sent {count} torrents to the downloader",
+                message_zh=f"已将 {count} 个种子送往下载器。",
+            )
+        message, message_zh = waiting_words(len(sent.waiting))
+        return BackfillResult(
+            ok=True, count=count, waiting=len(sent.waiting), message=message, message_zh=message_zh
+        )
+
     @staticmethod
-    async def _download_locked(
+    async def _store(
         session: AsyncSession,
-        downloader: DownloaderProtocol,
         bangumi_id: int,
         all_torrents: list[Torrent],
-        included_hashes: list[str] | None,
-        seen: Seen,
-        pending_filter: str | None = None,
-    ) -> BackfillResult:
-        """``download_bangumi`` after the fetch, in the lane and the queue."""
+        pending_filter: str | None,
+    ) -> list[int] | BackfillResult:
+        """Inside a turn: the rows of what the bangumi takes from its feed,
+        and the ids of those still to be sent."""
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
 
         bangumi = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
         if not bangumi:
-            return BackfillResult(ok=False, message="Bangumi not found")
+            return _NOT_FOUND
         if bangumi.deleted:
-            return BackfillResult(ok=False, message="Bangumi is disabled")
+            return BackfillResult(ok=False, message="Bangumi is disabled", message_zh="番剧已停用。")
+
+        existing_by_hash = {
+            existing.hash: existing
+            for existing in await torrent_repo.get_by_bangumi(bangumi.id, fresh=True)
+            if existing.hash
+        }
+        picked = {info_hash for info_hash, existing in existing_by_hash.items() if existing.picked}
 
         # Title match: only keep torrents whose name contains this bangumi's
         # canonical title, to avoid cross-contamination when a Mikan per-bangumi
@@ -278,99 +301,42 @@ class RSSEngine:
         # Fansub release titles often use aliases that do not contain Mikan's
         # canonical Chinese title, so title substring matching must not be the
         # deciding identity check for those feeds.
-        if not title_matched:
-            title_matched = all_torrents
+        matched = {id(torrent) for torrent in title_matched or all_torrents}
 
-        if not title_matched:
-            logger.debug(
-                f"[Engine] download_bangumi {bangumi_id}: no torrent in "
-                f"{bangumi.rss_link} matched canonical {_canonical!r}; skipping backfill"
-            )
-            return BackfillResult(ok=True, message="No torrents matched bangumi title")
-
-        included_hash_set = {
-            h.lower() for h in (included_hashes or []) if h
-        }
-
+        # An owner's pick is taken whatever its name and the filter say.
         filtered_torrents = [
             torrent
-            for torrent in title_matched
-            if (torrent.hash and torrent.hash.lower() in included_hash_set)
-            or not excludes_by_filter(torrent.name, bangumi.filter)
+            for torrent in all_torrents
+            if (torrent.hash and torrent.hash.lower() in picked)
+            or (id(torrent) in matched and not excludes_by_filter(torrent.name, bangumi.filter))
         ]
 
         if not filtered_torrents:
             if pending_filter is not None:
                 await bangumi_repo.update_pending_review(bangumi_id, True, pending_filter)
-                await session.commit()
                 logger.info(
                     f"[Engine] Bangumi {bangumi.title} set to pending review "
                     f"(all torrents filtered by: {pending_filter})"
                 )
             return BackfillResult(
-                ok=False, message="All torrents filtered out", all_filtered=True
+                ok=False, message="All torrents filtered out", message_zh="所有种子都被过滤掉了。",
+                all_filtered=True,
             )
-
-        existing_torrents = await torrent_repo.get_by_bangumi(bangumi.id, fresh=True)
-        existing_by_hash = {
-            existing.hash: existing
-            for existing in existing_torrents
-            if existing.hash
-        }
 
         new_torrents = []
         for torrent in filtered_torrents:
             torrent.bangumi_id = bangumi.id
             torrent.rss_id = bangumi.rss_id
+            existing = existing_by_hash.get(torrent.hash.lower()) if torrent.hash else None
+            if existing and (
+                existing.downloaded
+                # A deselected one, not the hidden row of a pick.
+                or (torrent_repo.is_excluded(existing) and (not existing.picked or existing.url))
+            ):
+                continue
+            new_torrents.append(torrent)
 
-            if torrent.hash:
-                existing = existing_by_hash.get(torrent.hash)
-                if existing and (
-                    existing.downloaded or torrent_repo.is_excluded(existing)
-                ):
-                    continue
-                new_torrents.append(torrent)
-            else:
-                new_torrents.append(torrent)
-
-        if not new_torrents:
-            return BackfillResult(ok=True, message="No new torrents to download")
-
-        # --- Phase 2: NETWORK I/O (downloader call, no DB transaction) ---
-        result = await submit(
-            session, downloader, bangumi.save_path, new_torrents, rollback=True
-        )
-        if not result.ok:
-            return BackfillResult(
-                ok=False,
-                message=f"Downloader rejected {len(new_torrents)} torrents",
-            )
-
-        # --- Phase 3: SHORT write transaction (persist results) ---
-        if not await still(session, seen):
-            logger.info(
-                f"[Engine] download_bangumi {bangumi_id}: the bangumi changed while the "
-                "downloader answered; removing what this call added"
-            )
-            await undo_submitted(session, downloader, result.added, {bangumi_id})
-            return _CHANGED
-        try:
-            inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
-            logger.debug("[Engine] download_bangumi: inserted %s/%s torrents", inserted_count, len(new_torrents))
-            await mark_submitted(session, bangumi.id, result)
-            await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
-            await session.commit()
-        except Exception as e:
-            logger.error(
-                f"[Engine] download_bangumi {bangumi_id}: saving the submitted "
-                f"torrents failed, removing them from the downloader: {e}"
-            )
-            await undo_submitted(session, downloader, result.added, {bangumi_id})
-            raise
-
-        return BackfillResult(
-            ok=True,
-            message=f"Downloaded {len(new_torrents)} torrents",
-            count=len(new_torrents),
-            added=result.added,
-        )
+        inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
+        logger.debug("[Engine] download_bangumi: inserted %s/%s torrents", inserted_count, len(new_torrents))
+        await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
+        return await torrent_repo.ids_of(bangumi.id, new_torrents)

@@ -79,7 +79,11 @@ class FakeTasks:
                 for h, path in self.tasks.items()
             ]
 
+        async def held_hashes(hashes):
+            return {h for h in hashes if h.lower() in self.tasks}
+
         dl.add_torrents.side_effect = add
+        dl.held_hashes.side_effect = held_hashes
         dl.torrents_delete.side_effect = delete
         dl.move_torrent.side_effect = move
         dl.torrents_info.side_effect = info
@@ -171,7 +175,7 @@ def two_bangumi_with_pending_torrents(client):
     client.portal.call(add_second)
     sql("update bangumi set eps_collect=1")
     sql(
-        "update torrent set bangumi_id=2, downloaded=0, pikpak_cloud_path=null"
+        "update torrent set bangumi_id=2, downloaded=0, pikpak_cloud_path=null, state='pending'"
         " where id > 6"
     )
 
@@ -221,7 +225,7 @@ def test_overlapping_locked_paths_all_finish(authed_client):
     2) and a re-download (bangumi 2) both wait for locks. Both finish."""
     client, dl, _ = authed_client
     two_bangumi_with_pending_torrents(client)
-    sql("update torrent set downloaded=0, pikpak_cloud_path=null where bangumi_id=1")
+    sql("update torrent set downloaded=0, pikpak_cloud_path=null, state='pending' where bangumi_id=1")
     (other_id,) = sql("select max(id) from torrent where bangumi_id=2")[0]
     fake = FakeTasks(dl, slow_add=2)
 

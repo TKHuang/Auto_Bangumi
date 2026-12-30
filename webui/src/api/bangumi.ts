@@ -1,6 +1,6 @@
 import { omit } from '@/utils/omit';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
-import type { ApiSuccess } from '#/api';
+import type { ActivateAnswer, ApiSuccess } from '#/api';
 import type { Shown } from '#/shown';
 
 function toRule(bangumi: BangumiAPI): BangumiRule {
@@ -185,7 +185,7 @@ export const apiBangumi = {
     if (filter !== undefined) body.filter = filter;
     if (includedHashes?.length) body.included_hashes = includedHashes;
     if (excludedHashes?.length) body.excluded_hashes = excludedHashes;
-    const { data } = await axios.post<ApiSuccess>(
+    const { data } = await axios.post<ActivateAnswer>(
       `api/v1/bangumi/${bangumiId}/activate`,
       body
     );

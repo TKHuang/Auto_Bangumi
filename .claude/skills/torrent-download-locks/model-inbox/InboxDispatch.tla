@@ -64,15 +64,18 @@
                  never sends again, so it is a task here
    The owner:
      Queue       bangumi_download._queue_for_inbox: downloaded=False, only
-                 for a row the dispatch sends (sendable_with_owner: card
-                 enabled, row not excluded, not filtered out); the route
-                 refuses any other. With QueueRefusesLive it also refuses
+                 for a row of an enabled card
+                 that is not excluded; the route refuses any other. It picks
+                 the row (torrent.picked), so a filtered one is Kept and then
+                 queued: from here no filter drops it (sendable_with_owner,
+                 wanted_with_owner). With QueueRefusesLive it also refuses
                  (409) a row whose attempt is live: no dispatch could start
                  one for it (uq_attempt_live), so a 200 would say queued
                  while the dispatch only marks the row downloaded again
                  (prod 2026-12-13, attempt 1041)
      Disable / Enable   bangumi_rules disable keeping files / enable
-     Drop / Keep        the row excluded or filtered out, or back in
+     Drop / Keep        the row excluded, or filtered out without a pick, or
+                 back in (kept = neither)
      RemoveWithFiles    bangumi_rules disable with files, one turn
                  (download_removal.py _decide_ledger; only with
                  RemovesFiles): the card is off; a live attempt surely never

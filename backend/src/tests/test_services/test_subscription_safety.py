@@ -417,14 +417,17 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
     async def slow_delete(hashes, *_a, **_k):
         order.append("delete-start")
         await gate.wait()
+        held.difference_update(hashes)
         order.append("delete-end")
         return True
 
     async def add(**_k):
         order.append("add")
+        held.add("a" * 40)
         return True
 
-    downloader.held_hashes.return_value = {"a" * 40}
+    held = {"a" * 40}
+    downloader.held_hashes.side_effect = lambda hashes: held & set(hashes)
     downloader.torrents_delete.side_effect = slow_delete
     downloader.add_torrents.side_effect = add
     bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10)))
@@ -435,7 +438,7 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
         other.add(Torrent(bangumi_id=11, rss_id=1, name="same", url="magnet:a", hash="a" * 40))
         await other.commit()
         torrent = (await other.execute(select(Torrent).where(Torrent.bangumi_id == 11))).scalar_one()
-        submit = asyncio.create_task(download_submit.submit(other, downloader, "/b/other/Season 1", [torrent]))
+        submit = asyncio.create_task(download_submit.send(other, downloader, [torrent.id]))
         for _ in range(50):
             await asyncio.sleep(0)
         gate.set()

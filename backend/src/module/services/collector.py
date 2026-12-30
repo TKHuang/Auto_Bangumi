@@ -7,10 +7,11 @@ from typing import Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import downloader_lane, outside_queue, serialized
+from module.concurrency.mutation import serialized
 from module.concurrency.rss_lock import shared_rss_locks
 from module.concurrency.seen import NETWORK_TIMEOUT, Seen, look, still
 from module.conf import settings
+from module.domain.filters import excludes_by_filter
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel, gen_save_path
 from module.mikan.parser import extract_mikan_ids_from_rss
@@ -25,17 +26,12 @@ from module.services.download_removal import (
     NOTHING,
     Left,
     Owed,
-    finish_downloader_removals,
     finish_removal,
     held_answer,
     remove_cards_downloads,
     removing,
 )
-from module.services.download_submit import (
-    mark_submitted,
-    submit,
-    undo_submitted,
-)
+from module.services.download_submit import send, waiting_words
 from module.services.downloader.interface import DownloaderProtocol
 from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
@@ -200,10 +196,6 @@ async def _replace_cards(
     return outcomes, owed
 
 
-class _CardChanged(Exception):
-    """The card a season collect is for changed while the downloader answered."""
-
-
 def _card_changed(title: str) -> ResponseModel:
     return ResponseModel(
         status=False,
@@ -213,13 +205,16 @@ def _card_changed(title: str) -> ResponseModel:
     )
 
 
-async def _mark_rss_error(session: AsyncSession, rss_id: int) -> None:
+async def _mark_rss(session: AsyncSession, rss_id: int, status: str) -> None:
+    """The feed's status as the page shows it. A write that fails changes
+    nothing else: what was subscribed stays."""
     try:
         async with serialized(session):
-            await RSSRepository(session).set_status(rss_id, "Error")
+            await RSSRepository(session).set_status(rss_id, status)
             await session.commit()
     except Exception as e:
-        logger.warning(f"[Collector] Failed to set RSS status to Error: {e}")
+        await session.rollback()
+        logger.warning(f"[Collector] Failed to set RSS status to {status}: {e}")
 
 
 async def _resolve_rss_id(session: AsyncSession, data: BangumiCandidate, parser: str) -> int:
@@ -281,7 +276,8 @@ async def _insert(
     data = item.data
     title = data.official_title or ""
     data.added = True
-    data.eps_collect = True
+    # ``eps_collect`` is written with the torrents (``download_bangumi``).
+    data.eps_collect = False
     data.rss_id = rss_id
 
     resolved = await resolve_series_for_rss(
@@ -316,13 +312,18 @@ async def _insert(
         "rss_link": data.rss_link,
         "rss_id": rss_id,
         "filter": data.filter or "",
-        "eps_collect": True,
+        "eps_collect": False,
         "offset": data.offset,
         "added": True,
         "deleted": False,
         "pending_review": False,
         "active": True,
     })).id
+    if revived:
+        await BangumiRepository(session).update_simple(bangumi_id, BangumiPatch(eps_collect=False))
+    # The picks are on the rows before the feed is read, so nothing that goes
+    # wrong from here drops them.
+    await TorrentRepository(session).pick(item.included_hashes, bangumi_id, rss_id=rss_id)
     if item.excluded_hashes:
         await TorrentRepository(session).exclude_hashes(
             item.excluded_hashes, bangumi_id, rss_id=rss_id
@@ -393,50 +394,15 @@ class SeasonCollectorService:
         async with asyncio.timeout(NETWORK_TIMEOUT):
             legacy_torrents = await asyncio.to_thread(_fetch_torrents)
 
-        # The search above is network only. From the database check of
-        # which torrents are new through the record (or the rollback) it is
-        # one change in the downloader lane, with short queue turns around
-        # each downloader call.
-        async with downloader_lane(cards=[bangumi.id]), serialized(session):
+        # The search above is network only. The rows are written first, in one
+        # turn, then sent (services/download_submit.py).
+        async with serialized(session, cards=[bangumi.id]):
             if not await still(session, seen):
                 return _card_changed(_title)
-            return await SeasonCollectorService._collect(
-                session, downloader, bangumi, legacy_torrents, seen
-            )
+            torrent_ids = await SeasonCollectorService._store(session, bangumi, legacy_torrents)
+            await session.commit()
 
-    @staticmethod
-    async def _collect(
-        session: AsyncSession,
-        downloader: DownloaderProtocol,
-        bangumi: BangumiCandidate,
-        legacy_torrents: list,
-        seen: Seen,
-    ) -> ResponseModel:
-        _title = bangumi.official_title or ""
-        _season = bangumi.season or 1
-        bangumi_repo = BangumiRepository(session)
-        torrent_repo = TorrentRepository(session)
-        torrents = [
-            Torrent(
-                name=t.name,
-                url=t.url,
-                homepage=t.homepage,
-                hash=t.hash,
-                bangumi_id=bangumi.id,
-                rss_id=bangumi.rss_id,
-            )
-            for t in legacy_torrents
-        ]
-
-        # Use hash-based deduplication to prevent duplicate torrents (against database)
-        if torrents:
-            hashes = [t.hash for t in torrents if t.hash]
-            new_hashes = await torrent_repo.check_new_by_hash(hashes, bangumi.id)
-            new_torrents = [t for t in torrents if t.hash in new_hashes]
-        else:
-            new_torrents = []
-
-        if not new_torrents:
+        if not torrent_ids:
             logger.info(
                 f"No new torrents for {_title} (all duplicates filtered by database)."
             )
@@ -447,128 +413,70 @@ class SeasonCollectorService:
                 msg_zh=f"{_title} 没有找到新剧集。",
             )
 
-        # Pre-filter against downloader existing hashes (a read: the queue
-        # is handed back while the downloader answers, then checked again).
-        # With PikPak no task speaks for a row that was never sent: a task of
-        # its hash is another card's download, and a new row gets its own.
-        already_in_qb_torrents = []
-        qb_existing_hashes: set[str] = set()
-        if not ledger_enabled(settings):
-            new_ids = [t.hash for t in new_torrents if t.hash]
-            await session.commit()
-            if not await finish_downloader_removals(session, downloader, new_ids, submitting=True):
-                return ResponseModel(
-                    status=False,
-                    status_code=502,
-                    msg_en=f"The downloader is still deleting earlier downloads of {_title}; nothing was "
-                           "downloaded. Try again in a few minutes.",
-                    msg_zh=f"下载器还在删除 {_title} 之前的下载，未下载任何内容。请过几分钟再试。",
-                )
-            tracked = await torrent_repo.tracked_by_hashes(new_ids)
-            await session.commit()
-            async with outside_queue(session):
-                qb_torrents = await downloader.torrents_info(tracked)
-            if not await still(session, seen):
-                return _card_changed(_title)
-            qb_existing_hashes = {t.hash.lower() for t in qb_torrents if t.hash}
-
-        if qb_existing_hashes:
-            truly_new_torrents = []
-            for t in new_torrents:
-                if t.hash and t.hash.lower() in qb_existing_hashes:
-                    # Already in downloader - mark as downloaded for DB sync
-                    t.downloaded = True
-                    already_in_qb_torrents.append(t)
-                else:
-                    truly_new_torrents.append(t)
-
-            if already_in_qb_torrents:
-                logger.info(
-                    f"[Collector] Found {len(already_in_qb_torrents)} torrents already in downloader "
-                    f"for {_title}, will sync to database"
-                )
-            new_torrents = truly_new_torrents
-
-        if not new_torrents:
-            # All torrents already exist in downloader
-            # Add them to database for tracking, mark as collected
-            logger.info(f"All episodes for {_title} already in downloader.")
-            bangumi.eps_collect = True
-            await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
-            await session.flush()
-
-            if already_in_qb_torrents:
-                await torrent_repo.add_all_or_ignore(already_in_qb_torrents)
-                await session.flush()
-                logger.info(
-                    f"[Collector] Synced {len(already_in_qb_torrents)} existing torrents to database "
-                    f"for {_title}"
-                )
-
-            await session.commit()
-            return ResponseModel(
-                status=True,
-                status_code=200,
-                msg_en=f"All episodes for {_title} already in download client.",
-                msg_zh=f"{_title} 的所有剧集已在下载客户端中。",
-            )
-
-        all_torrents_to_add = new_torrents + already_in_qb_torrents
-        await torrent_repo.add_all_or_ignore(all_torrents_to_add)
-
-        await session.commit()
-
-        # --- Phase 2: NETWORK I/O (no DB transaction held) ---
-        successfully_added_hashes: list[str] = []
-
-        try:
-            save_path = bangumi.save_path or gen_save_path(
-                settings.downloader.path, _title, _season
-            )
-            result = await submit(
-                session, downloader, save_path, new_torrents, rollback=True
-            )
-
-            if result.ok:
-                logger.info(f"Collections of {_title} Season {_season} completed.")
-                successfully_added_hashes = result.added
-
-                if not await still(session, seen):
-                    raise _CardChanged(_title)
-                # --- Phase 3: SHORT write transaction ---
-                await mark_submitted(session, bangumi.id, result)
-                bangumi.eps_collect = True
-                await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
-                await session.commit()
-
+        sent = await send(
+            session, downloader, torrent_ids,
+            unowned_path=bangumi.save_path or gen_save_path(settings.downloader.path, _title, _season),
+        )
+        if not sent.waiting:
+            if sent.held >= set(torrent_ids):
                 return ResponseModel(
                     status=True,
                     status_code=200,
-                    msg_en=f"Collections of {_title} Season {_season} completed.",
-                    msg_zh=f"收集 {_title} 第 {_season} 季完成。",
+                    msg_en=f"All episodes for {_title} already in download client.",
+                    msg_zh=f"{_title} 的所有剧集已在下载客户端中。",
                 )
-            else:
-                logger.warning(f"Already collected {_title} Season {_season}.")
-                return ResponseModel(
-                    status=False,
-                    status_code=409,
-                    msg_en=f"Collection of {_title} Season {_season} failed.",
-                    msg_zh=f"收集 {_title} 第 {_season} 季失败, 种子已经添加。",
-                )
-
-        except Exception as e:
-            logger.error(f"[Collector] Collection failed: {e}")
-            await session.rollback()
-            # The common rollback: it keeps a task another bangumi owns.
-            await undo_submitted(
-                session,
-                downloader,
-                successfully_added_hashes,
-                {bangumi.id} if bangumi.id else set(),
+            logger.info(f"Collections of {_title} Season {_season} completed.")
+            return ResponseModel(
+                status=True,
+                status_code=200,
+                msg_en=f"Collections of {_title} Season {_season} completed.",
+                msg_zh=f"收集 {_title} 第 {_season} 季完成。",
             )
-            if isinstance(e, _CardChanged):
-                return _card_changed(_title)
-            raise
+        if bangumi.id is None:
+            # No rule owns these rows, so nothing sends them later.
+            return ResponseModel(
+                status=False,
+                status_code=502,
+                msg_en=f"The downloader did not take {len(sent.waiting)} torrents of {_title}. Collect it again later.",
+                msg_zh=f"下载器没有接受 {_title} 的 {len(sent.waiting)} 个种子，请稍后再收集一次。",
+            )
+        msg_en, msg_zh = waiting_words(len(sent.waiting))
+        # With PikPak waiting for the next refresh is the normal course.
+        waits = ledger_enabled(settings)
+        return ResponseModel(
+            status=waits,
+            status_code=200 if waits else 502,
+            msg_en=f"Collections of {_title} Season {_season} are saved. {msg_en}",
+            msg_zh=f"{_title} 第 {_season} 季已保存。{msg_zh}",
+        )
+
+    @staticmethod
+    async def _store(
+        session: AsyncSession, bangumi: BangumiCandidate, legacy_torrents: list
+    ) -> list[int]:
+        """Inside a turn: the rows of what the collect takes, ``eps_collect``
+        with them, and the ids of those still to be sent."""
+        torrent_repo = TorrentRepository(session)
+        picked = set() if bangumi.id is None else {
+            row.hash for row in await torrent_repo.get_by_bangumi(bangumi.id, fresh=True) if row.picked
+        }
+        torrents = [
+            Torrent(
+                name=t.name,
+                url=t.url,
+                homepage=t.homepage,
+                hash=t.hash,
+                bangumi_id=bangumi.id,
+                rss_id=bangumi.rss_id,
+            )
+            for t in legacy_torrents
+            if (t.hash and t.hash.lower() in picked) or not excludes_by_filter(t.name, bangumi.filter)
+        ]
+        await torrent_repo.add_all_or_ignore(torrents)
+        if torrents and bangumi.id is not None:
+            bangumi.eps_collect = True
+            await BangumiRepository(session).update_simple(bangumi.id, BangumiPatch(eps_collect=True))
+        return await torrent_repo.ids_of(bangumi.id, torrents)
 
     @staticmethod
     async def subscribe(
@@ -599,16 +507,15 @@ class SeasonCollectorService:
            the downloader still holds.
         2. That removal runs, as far as it goes now; a tick does the rest.
            A download that still has to be deleted is deleted before the
-           same torrent is sent again (``submit``).
+           same torrent is sent again (``send``).
 
         Then each new card downloads in its own turns (``download_bangumi``:
-        its feed is read outside the queue and the lane). With ``partial``,
-        an item that fails to insert or download is reported and the others
-        go on. Otherwise its error aborts the call: the torrents this call
-        submitted are removed again, the RSS is marked Error, and the error
-        is raised.
+        its feed is read outside the queue and the lane, its rows are written
+        first). With ``partial``, an item that fails to insert or download is
+        reported and the others go on. Otherwise its error aborts the call:
+        the RSS is marked Error and the error is raised. Either way the cards
+        and the torrents stored stay, and the refresh sends what still waits.
         """
-        submitted: list[str] = []
         created_ids: set[int] = set()
 
         async with shared_rss_locks().hold(rss_id):
@@ -628,10 +535,8 @@ class SeasonCollectorService:
                             session,
                             downloader,
                             outcome.bangumi_id,
-                            included_hashes=item.included_hashes,
                             pending_filter=item.data.filter or "",
                         )
-                        submitted.extend(result.added)
                         outcomes[index] = replace(outcome, download=result)
                     except Exception as e:
                         if not partial:
@@ -641,9 +546,7 @@ class SeasonCollectorService:
                         )
                         outcomes[index] = replace(outcomes[index], kind="download_failed")
 
-                async with serialized(session):
-                    await RSSRepository(session).set_status(rss_id, "Success")
-                    await session.commit()
+                await _mark_rss(session, rss_id, "Success")
                 return Subscribed(outcomes, left)
 
             except RecreateRefused:
@@ -655,8 +558,7 @@ class SeasonCollectorService:
                     f"rolling back: {e}"
                 )
                 await session.rollback()
-                await undo_submitted(session, downloader, submitted, created_ids)
-                await _mark_rss_error(session, rss_id)
+                await _mark_rss(session, rss_id, "Error")
                 raise
 
     @staticmethod
@@ -713,7 +615,7 @@ class SeasonCollectorService:
             logger.error(f"[Collector] Failed to subscribe bangumi {title}: {e}")
             await session.rollback()
             if data.rss_id:
-                await _mark_rss_error(session, data.rss_id)
+                await _mark_rss(session, data.rss_id, "Error")
             raise
 
         done = await SeasonCollectorService.subscribe(
@@ -727,12 +629,17 @@ class SeasonCollectorService:
         )
         [outcome] = done.outcomes
         result = outcome.download
+        data = done.left.data() or {}
+        msg_en, msg_zh = result.message, result.message_zh
+        if result.waiting:
+            data["waiting"] = result.waiting
+            msg_en, msg_zh = f"Subscribed {title}. {msg_en}", f"已订阅 {title}。{msg_zh}"
         return done.left.added_to(ResponseModel(
             status=result.ok,
             status_code=200 if result.ok else 406,
-            msg_en=result.message,
-            msg_zh=result.message,
-            data=done.left.data() or None,
+            msg_en=msg_en,
+            msg_zh=msg_zh,
+            data=data or None,
         ))
 
     @staticmethod
@@ -784,30 +691,43 @@ class SeasonCollectorService:
         outcomes = done.outcomes
 
         total = len(bangumi_list)
-        success_count = sum(o.kind == "subscribed" for o in outcomes)
+        subscribed = [o for o in outcomes if o.kind == "subscribed"]
+        # A card whose torrents wait, or that got none, is subscribed but not done.
+        results = [(o.title, o.download) for o in subscribed if o.download is not None]
+        waits = [r.waiting for _, r in results if r.waiting]
+        review = [title for title, r in results if r.all_filtered]
+        nothing = [(title, r) for title, r in results if not r.ok and not r.all_filtered]
+        done_count = len(subscribed) - len(waits) - len(review) - len(nothing)
         failed_titles = [
             o.title for o in outcomes if o.kind in ("failed", "download_failed")
         ]
-        if success_count == total:
-            answer = ResponseModel(
-                status=True,
-                status_code=200,
-                msg_en=f"Successfully subscribed {success_count} bangumi.",
-                msg_zh=f"成功订阅 {success_count} 个番剧。",
-            )
-        elif success_count > 0:
-            answer = ResponseModel(
-                status=True,
-                status_code=200,
-                msg_en=f"Subscribed {success_count}/{total} bangumi. Failed: {', '.join(failed_titles)}",
-                msg_zh=f"订阅了 {success_count}/{total} 个番剧。失败：{', '.join(failed_titles)}",
-            )
+        if done_count == total:
+            msg_en, msg_zh = f"Successfully subscribed {done_count} bangumi.", f"成功订阅 {done_count} 个番剧。"
+        elif subscribed:
+            said = []
+            if done_count:
+                said.append((f"Subscribed {done_count}/{total} bangumi.", f"订阅了 {done_count}/{total} 个番剧。"))
+            if waits:
+                en, zh = waiting_words(sum(waits))
+                said.append((f"{len(waits)} bangumi are subscribed but not downloaded yet: {en}",
+                             f"{len(waits)} 个番剧已订阅但尚未下载：{zh}"))
+            if review:
+                said.append((f"Waiting for your review, the filter left nothing: {', '.join(review)}.",
+                             f"过滤后没有种子，等待你审核：{', '.join(review)}。"))
+            if nothing:
+                said.append((
+                    "Subscribed, nothing downloaded: " + "; ".join(f"{t} ({r.message})" for t, r in nothing) + ".",
+                    "已订阅但没有下载任何内容：" + "；".join(f"{t}（{r.message_zh}）" for t, r in nothing) + "。"))
+            if failed_titles:
+                said.append((f"Failed: {', '.join(failed_titles)}", f"失败：{', '.join(failed_titles)}"))
+            msg_en, msg_zh = " ".join(e for e, _ in said), "".join(z for _, z in said)
         else:
-            answer = ResponseModel(
-                status=False,
-                status_code=500,
-                msg_en="Failed to subscribe any bangumi.",
-                msg_zh="未能订阅任何番剧。",
-            )
-        answer.data = done.left.data() or None
+            msg_en, msg_zh = "Failed to subscribe any bangumi.", "未能订阅任何番剧。"
+        answer = ResponseModel(
+            status=bool(subscribed), status_code=200 if subscribed else 500, msg_en=msg_en, msg_zh=msg_zh
+        )
+        data = done.left.data() or {}
+        if waits:
+            data["waiting"] = sum(waits)
+        answer.data = data or None
         return done.left.added_to(answer)

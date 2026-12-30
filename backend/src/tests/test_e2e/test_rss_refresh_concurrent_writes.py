@@ -26,6 +26,7 @@ from module.scheduler.jobs.rss_refresh import rss_refresh_job, run_refresh_once
 from module.services.downloader.interface import HeldTorrent
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
+from tests.fake_qbittorrent import holds_what_it_takes
 from tests.shown_helpers import delete_card, disable_card
 from tests.test_e2e.conftest import (
     DRAGON_MAID_RSS_URL,
@@ -40,7 +41,7 @@ def seed(client, first_n=None):
     with closing(sqlite3.connect(DB_PATH)) as db, db:
         db.execute("update bangumi set eps_collect=1")
         db.execute(
-            "update torrent set downloaded=0, pikpak_cloud_path=null where id <= ?",
+            "update torrent set downloaded=0, pikpak_cloud_path=null, state='pending' where id <= ?",
             (first_n or 1000,),
         )
         return dict(db.execute("select url, hash from torrent where downloaded=0"))
@@ -157,12 +158,16 @@ def test_one_locked_write_loses_only_its_row(authed_client):
 
     dl.reset_mock()
 
-    def add(**_kwargs):
+    held: set[str] = set()
+
+    def add(*, urls, **_kwargs):
         if dl.add_torrents.await_count == 1:
             blocker.execute("BEGIN IMMEDIATE")
+        held.update(url.split("/")[-1].removesuffix(".torrent").lower() for url in urls)
         return True
 
     dl.add_torrents.side_effect = add
+    dl.held_hashes.side_effect = lambda hashes: held & set(hashes)
     event.listen(engine.sync_engine, "checkout", short_busy_timeout)
     event.listen(engine.sync_engine, "handle_error", release_blocker)
     try:
@@ -180,7 +185,8 @@ def test_one_locked_write_loses_only_its_row(authed_client):
     dl.reset_mock()
     dl.add_torrents.side_effect = None
     client.portal.call(rss_refresh_job)
-    assert dl.add_torrents.await_count == 1
+    # The lost row is read back from the downloader, not sent again.
+    assert dl.add_torrents.await_count == 0
     assert downloaded_rows() == submitted
 
 
@@ -189,7 +195,7 @@ def test_locked_write_does_not_stop_the_next_feed(authed_client):
     seed(client)
     assert add_non_aggregate_rss(client, name="Other", url=DRAGON_MAID_RSS_URL).status_code == 200
     with closing(sqlite3.connect(DB_PATH)) as db, db:
-        db.execute("update torrent set downloaded=0, pikpak_cloud_path=null")
+        db.execute("update torrent set downloaded=0, pikpak_cloud_path=null, state='pending'")
         db.execute("update rssitem set last_status=null")
     blocker = sqlite3.connect(DB_PATH, timeout=0, check_same_thread=False)
 
@@ -305,7 +311,7 @@ def pending_torrents(client, size):
     client.portal.call(extend)
 
 
-def test_refresh_reads_no_qbittorrent_status_per_submit(authed_client):
+def test_refresh_reads_only_the_torrent_it_sends(authed_client):
     client, dl, _ = authed_client
     pending_torrents(client, 50)
     qb = object.__new__(QBittorrentDownloader)
@@ -319,7 +325,10 @@ def test_refresh_reads_no_qbittorrent_status_per_submit(authed_client):
     assert client.portal.call(run_refresh_once, 1).ok
 
     assert qb._client.torrents_add.call_count == 50
-    assert qb._client.torrents_info.call_count == 0
+    # Before and after its add, and never the whole list.
+    reads = qb._client.torrents_info.call_args_list
+    assert len(reads) == 100
+    assert all(len(read.kwargs["torrent_hashes"]) == 1 for read in reads)
 
 
 def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeypatch):

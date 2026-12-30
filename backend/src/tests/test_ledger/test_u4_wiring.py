@@ -8,11 +8,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from module.concurrency.mutation import checked_entry
+from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
 from module.domain.inbox_paths import InboxPathError
 from module.domain.ledger_states import AttemptState, OpState, Placement
-from module.domain.models.torrent import RenameStatus
+from module.domain.models.torrent import RenameStatus, TorrentState
+from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs import rss_refresh
 from module.services import download_submit
 from module.services.ledger_runtime import ledger_enabled, ledger_tick
@@ -81,18 +82,29 @@ class TestOtherSubmitsWaitForTheRefresh:
         torrent = await td.torrent(EP, length=700)
         downloader = MagicMock()
         downloader.add_torrents = AsyncMock(return_value=True)
-        result = await download_submit.submit(td.session, downloader, "Bangumi-dev/Show/Season 1", [torrent])
-        assert (result.ok, result.submitted, result.added) == (True, [], [])
+        result = await download_submit.send(td.session, downloader, [torrent.id])
+        assert result.waiting == {torrent.id}
         downloader.add_torrents.assert_not_awaited()
+        assert not (await td.torrent_row(torrent.id)).downloaded
 
     async def test_qbittorrent_submit_still_adds_torrents(self, td, monkeypatch):
         monkeypatch.setattr(settings.downloader, "type", "qbittorrent")
         torrent = await td.torrent(EP, length=700)
         downloader = MagicMock()
         downloader.add_torrents = AsyncMock(return_value=True)
-        result = await download_submit.submit(td.session, downloader, "Bangumi-dev/Show/Season 1", [torrent])
-        assert result.ok and result.submitted == [torrent.hash]
+        downloader.held_hashes = AsyncMock(return_value=set())
+        result = await download_submit.send(td.session, downloader, [torrent.id])
+        assert result.waiting == set()
         downloader.add_torrents.assert_awaited_once()
+
+    async def test_a_row_on_its_way_to_qbittorrent_waits_for_pikpak_after_a_switch(self, td, pikpak):
+        torrent = await td.torrent(EP, length=700)
+        async with serialized(td.session):
+            await TorrentRepository(td.session).mark_sending([torrent.id], "/downloads/Show/Season 1")
+            await td.session.commit()
+        await download_submit.confirm_sent(td.session, MagicMock())
+        row = await td.torrent_row(torrent.id)
+        assert (row.state, row.downloaded, row.pikpak_cloud_path) == (TorrentState.PENDING, False, None)
 
 
 class TestTheLedgerTick:

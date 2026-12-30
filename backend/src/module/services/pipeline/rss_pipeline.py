@@ -327,19 +327,22 @@ async def store_in_card(
     """Store the item's torrent under ``card`` and say what became of it: the
     one answer every way to resolve a torrent gives."""
     torrents = TorrentRepository(session)
-    state = await torrents.state_in_bangumi(item.info_hash, card.id)
+    row = await torrents.row_in_bangumi(item.info_hash, card.id)
+    picked = row is not None and row.picked
+    # A release picked before any feed brought it is a hidden placeholder.
+    unfilled = picked and row.state is TorrentState.EXCLUDED and not row.url
     if not card.active:
         outcome = StoreOutcome.RULE_DISABLED
-    elif state is TorrentState.EXCLUDED:
+    elif row is not None and row.state is TorrentState.EXCLUDED and not unfilled:
         outcome = StoreOutcome.DESELECTED
     elif card.pending_review:
         # The review lists what the filter would leave out too.
         outcome = StoreOutcome.HELD_FOR_REVIEW
-    elif excludes_by_filter(item.raw_name, card.filter):
+    elif not picked and excludes_by_filter(item.raw_name, card.filter):
         outcome = StoreOutcome.EXCLUDED_BY_FILTER
     else:
         outcome = StoreOutcome.STORED
-    if state is None and outcome in (StoreOutcome.STORED, StoreOutcome.HELD_FOR_REVIEW):
+    if (row is None or unfilled) and outcome in (StoreOutcome.STORED, StoreOutcome.HELD_FOR_REVIEW):
         await torrents.create_or_ignore({
             "bangumi_id": card.id,
             "rss_id": item.rss_id,

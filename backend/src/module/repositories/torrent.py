@@ -159,6 +159,7 @@ class TorrentRepository:
         batch: list[dict] = []
         batch_unbound_hash: Optional[bool] = None
 
+        await self._fill_picked(values)
         for value in await self._only_new(values):
             unbound_hash = self._uses_unbound_hash_index(value)
             if batch and unbound_hash != batch_unbound_hash:
@@ -199,6 +200,61 @@ class TorrentRepository:
                 taken.add(key)
             new.append(value)
         return new
+
+    @staticmethod
+    def _picked_placeholder():
+        """The hidden row of a release the owner picked before any feed
+        brought it (``pick``)."""
+        return and_(Torrent.state == TorrentState.EXCLUDED, Torrent.picked.is_(True), Torrent.url == "")
+
+    async def _fill_picked(self, values: list[dict]) -> None:
+        """A release the owner picked before any feed brought it gets what
+        the feed says of it, and waits like any other."""
+        hashes = [value["hash"] for value in values if value["hash"] is not None and value["url"]]
+        placeholders: set[tuple[str, Optional[int]]] = set()
+        for chunk in in_chunks(hashes):
+            rows = await self.session.execute(
+                select(Torrent.hash, Torrent.bangumi_id).where(Torrent.hash.in_(chunk), self._picked_placeholder()))
+            placeholders.update((row.hash, row.bangumi_id) for row in rows)
+        for value in values:
+            key = (value["hash"], value["bangumi_id"])
+            if not value["url"] or key not in placeholders:
+                continue
+            said = ("name", "url", "homepage", "rss_id", "mikan_bangumi_id", "mikan_subgroup_id")
+            await self.session.execute(
+                update(Torrent).where(Torrent.hash == key[0], Torrent.bangumi_id == key[1])
+                .values(state=TorrentState.PENDING, **{column: value[column] for column in said if column in value})
+                .execution_options(synchronize_session="fetch")
+            )
+
+    async def pick(self, hashes: Collection[str], bangumi_id: int, rss_id: Optional[int] = None) -> None:
+        """Inside a turn: the owner chose these releases of the card by hand,
+        so its filter drops none of them. A release the card has no row of
+        yet is a hidden placeholder until a feed brings it."""
+        picked = list(dict.fromkeys(self._norm_list(list(hashes))))
+        if not picked:
+            return
+        rows = (Torrent.bangumi_id == bangumi_id, Torrent.hash.in_(picked))
+        # Deselected before and chosen now: it waits for its feed again.
+        for url, values in ((Torrent.url != "", {"state": TorrentState.PENDING, "downloaded": False}),
+                            (Torrent.url == "", {"downloaded": False})):
+            await self.session.execute(
+                update(Torrent).where(*rows, Torrent.state == TorrentState.EXCLUDED, url).values(**values)
+                .execution_options(synchronize_session="fetch"))
+        await self.session.execute(
+            update(Torrent).where(*rows).values(picked=True).execution_options(synchronize_session="fetch"))
+        await self.add_all_or_ignore([
+            Torrent(name="", url="", hash=info_hash, bangumi_id=bangumi_id, rss_id=rss_id,
+                    state=TorrentState.EXCLUDED, picked=True)
+            for info_hash in picked
+        ])
+
+    async def unpick(self, torrent_ids: Collection[int]) -> None:
+        """The owner no longer picks these releases: their files go."""
+        for chunk in in_chunks(torrent_ids):
+            await self.session.execute(
+                update(Torrent).where(Torrent.id.in_(chunk), Torrent.picked.is_(True)).values(picked=False)
+                .execution_options(synchronize_session="fetch"))
 
     async def get_by_hash(self, hash: str) -> Optional[Torrent]:
         normalized = self._norm(hash)
@@ -379,6 +435,7 @@ class TorrentRepository:
                 "hash": self._norm(t.hash),
                 "pikpak_cloud_path": getattr(t, "pikpak_cloud_path", None),
                 "state": state.value if isinstance(state, TorrentState) else TorrentState.PENDING.value,
+                "picked": bool(getattr(t, "picked", None)),
             }
             values.append(val)
 
@@ -397,7 +454,7 @@ class TorrentRepository:
                 Torrent.bangumi_id == bangumi_id,
                 Torrent.hash.in_(excluded_hashes),
             )
-            .values(downloaded=True, state=TorrentState.EXCLUDED)
+            .values(downloaded=True, state=TorrentState.EXCLUDED, picked=False)
         )
         update_result = await self.session.execute(update_stmt)
 
@@ -436,13 +493,28 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def state_in_bangumi(self, hash: str, bangumi_id: int) -> Optional[TorrentState]:
-        """The state of the bangumi's own row of this torrent, EXCLUDED ones
-        included; None when it has none."""
-        stmt = select(Torrent.state).where(
+    async def row_in_bangumi(self, hash: str, bangumi_id: int):
+        """``(state, picked, url)`` of the bangumi's own row of this torrent,
+        EXCLUDED ones included; None when it has none."""
+        stmt = select(Torrent.state, Torrent.picked, Torrent.url).where(
             Torrent.hash == self._norm(hash), Torrent.bangumi_id == bangumi_id
         )
-        return (await self.session.execute(stmt)).scalar_one_or_none()
+        return (await self.session.execute(stmt)).one_or_none()
+
+    async def ids_of(self, bangumi_id: Optional[int], torrents: Iterable[Torrent]) -> list[int]:
+        """The bangumi's rows of these releases that are not downloaded, by
+        hash, or by link for a release without one."""
+        wanted = list(torrents)
+        hashes = self._norm_list([t.hash for t in wanted])
+        links = [t.url for t in wanted if not t.hash]
+        rows = await self.session.execute(
+            select(Torrent.id).where(
+                Torrent.bangumi_id == bangumi_id,
+                Torrent.downloaded == False,  # noqa: E712
+                Torrent.state != TorrentState.EXCLUDED,
+                or_(Torrent.hash.in_(hashes), and_(Torrent.hash.is_(None), Torrent.url.in_(links))),
+            ).order_by(Torrent.id))
+        return list(rows.scalars())
 
     async def has_rows_of(self, bangumi_id: int) -> bool:
         stmt = select(Torrent.id).where(Torrent.bangumi_id == bangumi_id).limit(1)
@@ -739,32 +811,76 @@ class TorrentRepository:
             .values(**values)
             .execution_options(synchronize_session=False)
         )
-        return result.rowcount == 1
+        written = result.rowcount == 1
+        if written and values.get("downloaded"):
+            # Named before its send was confirmed: it is no longer on the way.
+            await self._update([row_id], Torrent.state == TorrentState.DOWNLOADING, state=TorrentState.PENDING)
+        return written
 
     async def get_downloadable(self) -> list[Torrent]:
         """Torrents to send to the downloader now.
 
-        Not downloaded, not EXCLUDED, with a URL, and owned by an active,
-        non-deleted, non-pending-review bangumi.
+        Not downloaded, not sent and still on the way, not EXCLUDED, with a
+        URL, and owned by an active, non-deleted, non-pending-review bangumi.
         """
         from module.domain.models.bangumi import Bangumi
         stmt = (
             select(Torrent)
             .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
-            .where(self._waits_for_downloader(), self._subscribable(Bangumi))
+            .where(self._waits_to_be_sent(), self._subscribable(Bangumi))
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def downloadable_with_owner(self, torrent_id: int):
-        """``(torrent, bangumi)`` while ``get_downloadable`` still returns the
-        torrent, else None.
+    async def sent(self, torrent_ids: Optional[Collection[int]] = None) -> list[Torrent]:
+        """The rows sent to the downloader that it was not yet seen to hold
+        (of ``torrent_ids`` only, when given), less those of a torrent that is
+        to be deleted."""
+        stmt = select(Torrent).where(
+            Torrent.state == TorrentState.DOWNLOADING,
+            Torrent.downloaded == False,  # noqa: E712
+            or_(Torrent.hash.is_(None), Torrent.hash.not_in(select(DownloaderRemoval.info_hash))),
+        )
+        if torrent_ids is not None:
+            stmt = stmt.where(Torrent.id.in_(list(torrent_ids)))
+        return list((await self.session.execute(stmt.order_by(Torrent.id))).scalars())
 
-        Reads both rows again, so a disable, re-download or move committed
-        since ``get_downloadable`` is seen, and the bangumi's save path and
-        filter are the current ones.
-        """
-        return await self._with_owner(torrent_id, self._waits_for_downloader())
+    async def waiting_among(self, torrent_ids: Collection[int]) -> set[int]:
+        """Of these rows the ones that still wait to be sent: not downloaded
+        and not on the way."""
+        rows = await self.session.execute(
+            select(Torrent.id).where(
+                Torrent.id.in_(list(torrent_ids)),
+                Torrent.downloaded == False,  # noqa: E712
+                Torrent.state != TorrentState.DOWNLOADING,
+            ))
+        return set(rows.scalars())
+
+    async def mark_sending(self, torrent_ids: Collection[int], save_path: str) -> None:
+        """Before a send: these rows are on their way to ``save_path``."""
+        await self._update(torrent_ids, state=TorrentState.DOWNLOADING, pikpak_cloud_path=save_path)
+
+    async def mark_held(self, torrent_ids: Collection[int], save_path: Optional[str] = None) -> None:
+        """The downloader holds these torrents: they are downloaded. A row
+        that names no folder yet names ``save_path``."""
+        values: dict = {"downloaded": True, "state": TorrentState.PENDING}
+        if save_path is not None:
+            values["pikpak_cloud_path"] = func.coalesce(Torrent.pikpak_cloud_path, save_path)
+        await self._update(torrent_ids, Torrent.state != TorrentState.EXCLUDED,
+                           Torrent.downloaded == False, **values)  # noqa: E712
+
+    async def mark_unsent(self, torrent_ids: Collection[int]) -> None:
+        """A send these rows were on the way of did not arrive: they wait to
+        be sent again."""
+        await self._update(torrent_ids, Torrent.state == TorrentState.DOWNLOADING,
+                           Torrent.downloaded == False,  # noqa: E712
+                           state=TorrentState.PENDING, pikpak_cloud_path=None)
+
+    async def _update(self, torrent_ids: Collection[int], *conditions, **values) -> None:
+        for chunk in in_chunks(torrent_ids):
+            await self.session.execute(
+                update(Torrent).where(Torrent.id.in_(chunk), *conditions).values(**values)
+                .execution_options(synchronize_session="fetch"))
 
     async def _with_owner(self, torrent_id: int, waits):
         from sqlalchemy.orm import joinedload
@@ -785,22 +901,28 @@ class TorrentRepository:
         return None if row is None else (row[0], row[1])
 
     async def sendable_with_owner(self, torrent_id: int):
-        """``downloadable_with_owner`` while the bangumi's filter also lets
-        the torrent through, else None: what the PikPak inbox dispatch sends,
-        and what a re-download may queue and the Torrents list calls queued."""
-        rows = await self.downloadable_with_owner(torrent_id)
-        if rows is None or excludes_by_filter(rows[0].name, rows[1].filter):
-            return None
-        return rows
+        """``(torrent, bangumi)`` while ``get_downloadable`` still returns the
+        torrent and the bangumi's filter lets it through (or the owner picked
+        it), else None: what a send takes, what a re-download may queue and
+        what the Torrents list calls queued.
+
+        Reads both rows again, so a disable, re-download or move committed
+        since ``get_downloadable`` is seen, and the bangumi's save path and
+        filter are the current ones.
+        """
+        return self._let_through(await self._with_owner(torrent_id, self._waits_to_be_sent()))
 
     async def wanted_with_owner(self, torrent_id: int):
         """``sendable_with_owner`` whether or not the row is marked
         downloaded: the owner still wants it sent (card enabled and not
         waiting for review, row not excluded, with a link, through the
-        filter). A dispatch that saw another one's attempt live may already
-        have marked the row downloaded for that attempt."""
-        rows = await self._with_owner(torrent_id, self._has_owner_and_link())
-        if rows is None or excludes_by_filter(rows[0].name, rows[1].filter):
+        filter or picked). A dispatch that saw another one's attempt live may
+        already have marked the row downloaded for that attempt."""
+        return self._let_through(await self._with_owner(torrent_id, self._has_owner_and_link()))
+
+    @staticmethod
+    def _let_through(rows):
+        if rows is None or not (rows[0].picked or not excludes_by_filter(rows[0].name, rows[1].filter)):
             return None
         return rows
 
@@ -815,24 +937,23 @@ class TorrentRepository:
     async def queue_again(self, torrent_ids: Collection[int]) -> None:
         """These rows wait for the downloader as if never sent: their files
         went, or were never kept."""
-        for chunk in in_chunks(torrent_ids):
-            await self.session.execute(
-                update(Torrent).where(Torrent.id.in_(chunk))
-                .values(downloaded=False, renamed_at=None, renamed_file_count=None, **self._TO_SETTLE)
-                .execution_options(synchronize_session="fetch")
-            )
+        await self._update(torrent_ids, downloaded=False, renamed_at=None, renamed_file_count=None,
+                           **self._TO_SETTLE)
+        await self._update(torrent_ids, Torrent.state == TorrentState.DOWNLOADING, state=TorrentState.PENDING)
 
     async def get_sendable(self) -> list[Torrent]:
         """``get_downloadable`` less the torrents their bangumi's filter
-        excludes: every row ``sendable_with_owner`` takes."""
+        excludes and the owner did not pick: every row ``sendable_with_owner``
+        takes."""
         from module.domain.models.bangumi import Bangumi
         stmt = (
             select(Torrent, Bangumi.filter)
             .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
-            .where(self._waits_for_downloader(), self._subscribable(Bangumi))
+            .where(self._waits_to_be_sent(), self._subscribable(Bangumi))
         )
         rows = (await self.session.execute(stmt)).all()
-        return [torrent for torrent, filter_ in rows if not excludes_by_filter(torrent.name, filter_)]
+        return [torrent for torrent, filter_ in rows
+                if torrent.picked or not excludes_by_filter(torrent.name, filter_)]
 
     async def mark_downloaded_if_downloadable(
         self,
@@ -875,23 +996,6 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return result.rowcount == 1
 
-    async def clear_location_if_downloadable(
-        self, torrent_id: int, torrent_hash: str | None, bangumi_id: int
-    ) -> bool:
-        """Forget the folder a row still waiting for the downloader names.
-        Returns whether the row was written (same row, still waiting)."""
-        stmt = (
-            update(Torrent)
-            .where(
-                self._is_row(torrent_id, torrent_hash, bangumi_id),
-                self._waits_for_downloader(),
-            )
-            .values(pikpak_cloud_path=None)
-            .execution_options(synchronize_session="fetch")
-        )
-        result = await self.session.execute(stmt)
-        return result.rowcount == 1
-
     @staticmethod
     def _is_row(torrent_id: int, torrent_hash: str | None, bangumi_id: int):
         return and_(
@@ -905,6 +1009,14 @@ class TorrentRepository:
         return and_(
             Torrent.downloaded == False,  # noqa: E712
             TorrentRepository._has_owner_and_link(),
+        )
+
+    @staticmethod
+    def _waits_to_be_sent():
+        """``_waits_for_downloader`` and not on its way already."""
+        return and_(
+            TorrentRepository._waits_for_downloader(),
+            Torrent.state != TorrentState.DOWNLOADING,
         )
 
     @staticmethod
@@ -1040,20 +1152,6 @@ class TorrentRepository:
         )
         result = await self.session.execute(stmt)
         return result.scalars().first()
-
-    async def mark_downloaded_by_hash(self, hash: str, bangumi_id: int, save_path: Optional[str] = None) -> int:
-        normalized = self._norm(hash)
-        values: dict = {"downloaded": True}
-        if save_path is not None:
-            values["pikpak_cloud_path"] = save_path
-        stmt = (
-            update(Torrent)
-            .where(Torrent.hash == normalized, Torrent.bangumi_id == bangumi_id)
-            .values(**values)
-        )
-        result = await self.session.execute(stmt)
-        await self.session.flush()
-        return result.rowcount
 
     async def delete_by_bangumi(self, bangumi_id: int) -> None:
         stmt = delete(Torrent).where(Torrent.bangumi_id == bangumi_id)

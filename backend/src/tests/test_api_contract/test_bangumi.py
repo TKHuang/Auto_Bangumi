@@ -564,12 +564,12 @@ class TestActivatePendingBangumi:
                             1,
                             rss_id=12,
                         )
-                        mock_engine.download_bangumi.assert_awaited_once_with(
-                            ANY,
-                            dl,
+                        mock_t.pick.assert_awaited_once_with(
+                            ["keep_hash"],
                             1,
-                            included_hashes=["keep_hash"],
+                            rss_id=12,
                         )
+                        mock_engine.download_bangumi.assert_awaited_once_with(ANY, dl, 1)
 
     @pytest.mark.asyncio
     async def test_activate_not_pending(self, client):

@@ -148,7 +148,7 @@ async def test_new_episode_still_downloading_is_not_done(db_session, state):
     e1 = await lib.torrent(show, "c01")
     e2 = await lib.torrent(show, "c02", downloaded=False, renamed_at=None)
     await lib.slot(show, "E01", [(e1, READY, None)])
-    await TorrentRepository(db_session).mark_downloaded_by_hash("c02", show.id)
+    await TorrentRepository(db_session).mark_held([e2.id])
     await db_session.commit()
     assert e2.downloaded
 

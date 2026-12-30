@@ -492,6 +492,7 @@ describe('ab-rss-recreate with several bangumi', () => {
     expect(isShown('b1')).toBe(false);
 
     await leaf('b1').trigger('click');
+    api.subscribeBatch.mockResolvedValue({ msg_en: 'saved', msg_zh: 'saved' });
     await wrapper!.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
 
@@ -514,9 +515,7 @@ describe('ab-rss-recreate with several bangumi', () => {
         { included_hashes: ['h-b1'], excluded_hashes: [] },
       ],
     ]);
-    expect(api.message.success).toHaveBeenCalledWith(
-      'rss.subscribe_success_count'
-    );
+    expect(api.message.success).toHaveBeenCalledWith('saved');
   });
 
   it('matches each pending bangumi by its season feed, as the pending API returns no title_raw', async () => {

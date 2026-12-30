@@ -308,8 +308,9 @@ class TestRssRefreshJob:
         cm.__aexit__.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_job_triggers_downloads_per_feed_and_runs_source_backfill(self):
-        """Each processed feed should sync downloader promptly and honor source backfill."""
+    async def test_job_sends_once_after_the_feeds_and_runs_source_backfill(self):
+        """The downloader is synced once, after the feeds, and each processed
+        feed honors source backfill."""
         mock_session = AsyncMock()
         mock_rss_item = MagicMock()
         mock_rss_item.id = 1
@@ -424,6 +425,9 @@ class TestTriggerDownloads:
 
         downloader = AsyncMock()
         downloader.add_torrents = AsyncMock(return_value=True)
+        downloader.held_hashes = AsyncMock(
+            side_effect=lambda hashes: set(hashes) if downloader.add_torrents.await_count else set()
+        )
 
         await _trigger_downloads(db_session, downloader)
         await db_session.commit()
@@ -521,10 +525,15 @@ class TestTriggerDownloads:
                 other_writer_results.append(str(exc))
             finally:
                 other.close()
-            return _kwargs["urls"] != ["https://example.com/ep2.torrent"]
+            taken = _kwargs["urls"] != ["https://example.com/ep2.torrent"]
+            if taken:
+                held.update(url.rsplit("/", 1)[1].removesuffix(".torrent") for url in _kwargs["urls"])
+            return taken
 
+        held: set[str] = set()
         downloader = AsyncMock()
         downloader.add_torrents = AsyncMock(side_effect=add_torrents)
+        downloader.held_hashes = AsyncMock(side_effect=lambda hashes: held & set(hashes))
 
         await _trigger_downloads(db_session, downloader)
         await db_session.commit()

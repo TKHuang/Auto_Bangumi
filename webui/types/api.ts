@@ -29,7 +29,15 @@ export interface ApiSuccess {
   msg_zh: string;
 }
 
-/** `left`: what of the files a change removes is still on its way out. */
+/**
+ * `left`: what of the files a change removes is still on its way out.
+ * `waiting`: torrents that are saved but not taken by the downloader yet.
+ */
 export interface SubscribeAnswer extends ApiSuccess {
-  data?: { left?: ApiSuccess };
+  data?: { left?: ApiSuccess; waiting?: number };
+}
+
+/** `waiting`: torrents that are saved but not taken by the downloader yet. */
+export interface ActivateAnswer extends ApiSuccess {
+  data?: { waiting?: number };
 }

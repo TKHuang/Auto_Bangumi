@@ -1,0 +1,5 @@
+# The code before: "Ok." to an add by URL marked the row downloaded. A URL
+# qBittorrent then failed to fetch left an episode counted as downloaded, which
+# no refresh sent again.
+TypeOK pass
+DownloadedMeansInDownloader fail

@@ -19,5 +19,6 @@ Paths are under `backend/src/module/`. The rules, the lock order and the guard a
 
 - Take one queue turn per item, so a WebUI change waits for one item at most, never for a whole refresh.
 - Per item: read the row again, submit, write the row and commit before the next submit (`_trigger_downloads` in `scheduler/jobs/rss_refresh.py`). Do not save the writes for the end: the rest of the loop would miss what the WebUI changed meanwhile, and one failed write would lose every row.
-- The write marks a row only when it is still downloadable and still the same row (id, hash and bangumi).
+- Store the torrent rows before anything is sent for them, and never undo a submit: what did not arrive waits and is sent again. With qBittorrent `send` (`services/download_submit.py`) commits the row as on its way before the add, and `confirm_sent` marks it downloaded only once the downloader holds the torrent.
+- A write after an outside call changes a row only when it is still the row it was made for (id, hash and bangumi).
 - A rollback expires every ORM object in the session. Copy the values the loop reads, or read them again.

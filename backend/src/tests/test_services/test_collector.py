@@ -16,7 +16,6 @@ from module.domain.value_objects import ResponseModel
 from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService
-from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
 
 
@@ -207,19 +206,7 @@ class TestCollectSeason:
             ),
         ]
 
-        mock_downloader.torrents_info = AsyncMock(
-            return_value=[
-                TorrentInfo(
-                    hash="hash1",
-                    name="[TestGroup] Test Anime - 01 [1080p]",
-                    state="completed",
-                    progress=1.0,
-                    save_path="/downloads",
-                    size=1000000,
-                    files=[],
-                )
-            ]
-        )
+        mock_downloader.held_hashes = AsyncMock(return_value={"hash1"})
 
         def mock_fetch():
             return legacy_torrents
@@ -275,13 +262,14 @@ class TestSubscribeSeason:
             offset=0,
         )
 
-        with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 2 torrents", count=2)
-
+        request = _patch_feed("b")
+        try:
             result = await SeasonCollectorService.subscribe_season(
                 async_session, mock_downloader, new_bangumi, parser="mikan",
                 shown=await season_shown(async_session, new_bangumi),
             )
+        finally:
+            request.stop()
 
         assert isinstance(result, ResponseModel)
         assert result.status is True
@@ -783,18 +771,18 @@ class TestSubscribeBatch:
             async_session,
             mock_downloader,
             all_bangumi[0].id,
-            included_hashes=["batchhash"],
             pending_filter=ANY,
         )
 
         torrents = await torrent_repo.get_by_bangumi(all_bangumi[0].id)
+        assert [t.picked for t in torrents if t.hash == "batchhash"] == [True]
         excluded = [t for t in torrents if t.hash == "skiphash"]
         assert len(excluded) == 1
         assert excluded[0].state == TorrentState.EXCLUDED
 
 
 # ---------------------------------------------------------------------------
-# Issue 10: rollback deletes only what this call sent to the downloader
+# Recreate and batch download when a step fails
 # ---------------------------------------------------------------------------
 
 
@@ -807,18 +795,6 @@ def _feed(*hashes: str) -> list[Torrent]:
         )
         for index, torrent_hash in enumerate(hashes, start=1)
     ]
-
-
-def _fail_on_success_status():
-    """Make the final ``set_status(..., "Success")`` write fail."""
-    original = RSSRepository.set_status
-
-    async def set_status(self, rss_id, status):
-        if status == "Success":
-            raise RuntimeError("status write failed")
-        return await original(self, rss_id, status)
-
-    return patch.object(RSSRepository, "set_status", set_status)
 
 
 def _patch_feed(*hashes: str):
@@ -885,168 +861,6 @@ def _deleted_hashes(downloader) -> list[list[str]]:
     return [call.args[0] for call in downloader.torrents_delete.await_args_list]
 
 
-class TestSubscribeCompensation:
-
-    @pytest.mark.asyncio
-    async def test_single_rollback_skips_excluded_hashes(
-        self, async_session, mock_downloader
-    ):
-        series = await _add_series(async_session, "Anime Comp")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        request = _patch_feed("b", "c")
-        try:
-            with _fail_on_success_status(), pytest.raises(RuntimeError):
-                await SeasonCollectorService.subscribe_season(
-                    async_session,
-                    mock_downloader,
-                    _dto(series, rss.url, rss.id),
-                    excluded_hashes=["c"],
-                    shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
-                )
-        finally:
-            request.stop()
-
-        mock_downloader.add_torrents.assert_awaited_once()
-        assert _deleted_hashes(mock_downloader) == [["b"]]
-
-    @pytest.mark.asyncio
-    async def test_batch_rollback_skips_excluded_hashes(
-        self, async_session, mock_downloader
-    ):
-        series = await _add_series(async_session, "Anime Comp")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        request = _patch_feed("b", "c")
-        try:
-            with _fail_on_success_status(), pytest.raises(RuntimeError):
-                await SeasonCollectorService.subscribe_batch(
-                    async_session,
-                    mock_downloader,
-                    [_dto(series, rss.url)],
-                    rss.id,
-                    torrent_selections=[{"excluded_hashes": ["c"]}],
-                    shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
-                )
-        finally:
-            request.stop()
-
-        mock_downloader.add_torrents.assert_awaited_once()
-        assert _deleted_hashes(mock_downloader) == [["b"]]
-
-    @pytest.mark.asyncio
-    async def test_rollback_keeps_hashes_another_bangumi_owns(
-        self, async_session, mock_downloader
-    ):
-        from module.repositories.bangumi import BangumiRepository
-        from module.repositories.torrent import TorrentRepository
-
-        series = await _add_series(async_session, "Anime Comp")
-        other_rss = await _rss(async_session, "https://example.com/rss/other")
-        other = await BangumiRepository(async_session).create({
-            "series_id": series.id,
-            "group_name": "OtherGroup",
-            "rss_link": other_rss.url,
-            "rss_id": other_rss.id,
-            "filter": "",
-        })
-        await TorrentRepository(async_session).create({
-            "name": "[OtherGroup] Anime Comp - 01",
-            "url": "https://example.com/b.torrent",
-            "hash": "b",
-            "bangumi_id": other.id,
-            "rss_id": other_rss.id,
-            "downloaded": True,
-        })
-        await async_session.commit()
-
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        request = _patch_feed("b", "d")
-        try:
-            with _fail_on_success_status(), pytest.raises(RuntimeError):
-                await SeasonCollectorService.subscribe_season(
-                    async_session,
-                    mock_downloader,
-                    _dto(series, rss.url, rss.id),
-                    shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
-                )
-        finally:
-            request.stop()
-
-        assert _deleted_hashes(mock_downloader) == [["d"]]
-
-
-def _fail_after_submit():
-    """Make the WRITE that follows an accepted submit fail."""
-
-    async def fail(*args):
-        raise RuntimeError("post-submit persist failed")
-
-    return patch("module.services.rss_engine.mark_submitted", fail)
-
-
-async def _owned_by_other_bangumi(session, series: Series, torrent_hash: str) -> None:
-    from module.repositories.bangumi import BangumiRepository
-    from module.repositories.torrent import TorrentRepository
-
-    other_rss = await _rss(session, "https://example.com/rss/other")
-    other = await BangumiRepository(session).create({
-        "series_id": series.id,
-        "group_name": "OtherGroup",
-        "rss_link": other_rss.url,
-        "rss_id": other_rss.id,
-        "filter": "",
-    })
-    await TorrentRepository(session).create({
-        "name": "[OtherGroup] Anime Comp - 01",
-        "url": f"https://example.com/{torrent_hash}.torrent",
-        "hash": torrent_hash,
-        "bangumi_id": other.id,
-        "rss_id": other_rss.id,
-        "downloaded": True,
-    })
-    await session.commit()
-
-
-class TestWriteFailsAfterSubmit:
-    """Issue 13 item 2."""
-
-    @pytest.mark.asyncio
-    async def test_single_removes_what_it_submitted(self, async_session, mock_downloader):
-        series = await _add_series(async_session, "Anime Comp")
-        await _owned_by_other_bangumi(async_session, series, "b")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        request = _patch_feed("b", "d")
-        try:
-            with _fail_after_submit(), pytest.raises(RuntimeError):
-                await SeasonCollectorService.subscribe_season(
-                    async_session, mock_downloader, _dto(series, rss.url, rss.id),
-                    shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
-                )
-        finally:
-            request.stop()
-
-        mock_downloader.add_torrents.assert_awaited_once()
-        assert _deleted_hashes(mock_downloader) == [["d"]]
-        assert mock_downloader.torrents_delete.await_args.kwargs["delete_files"] is True
-
-    @pytest.mark.asyncio
-    async def test_batch_removes_what_it_submitted(self, async_session, mock_downloader):
-        series = await _add_series(async_session, "Anime Comp")
-        await _owned_by_other_bangumi(async_session, series, "b")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        request = _patch_feed("b", "d")
-        try:
-            with _fail_after_submit():
-                await SeasonCollectorService.subscribe_batch(
-                    async_session, mock_downloader, [_dto(series, rss.url)], rss.id,
-                    shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
-                )
-        finally:
-            request.stop()
-
-        mock_downloader.add_torrents.assert_awaited_once()
-        assert _deleted_hashes(mock_downloader) == [["d"]]
-
-
 class TestBatchDownloadError:
     """Issue 13 item 3."""
 
@@ -1054,7 +868,7 @@ class TestBatchDownloadError:
     def _fail_download_of(bangumi_title: str):
         from module.repositories.bangumi import BangumiRepository
 
-        async def download(session, downloader, bangumi_id, included_hashes=None, **_kw):
+        async def download(session, downloader, bangumi_id, **_kw):
             bangumi = await BangumiRepository(session).get_by_id(bangumi_id)
             if bangumi.title == bangumi_title:
                 raise ConnectionError("downloader offline")

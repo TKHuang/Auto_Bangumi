@@ -27,7 +27,10 @@
                or enqueues, drain counts the attempt. Else finalize_resolved_item:
                the show's card, a new one (pending review when the global
                filter matches the name: feed_item, one builder for both), or
-               none while its rule is disabled; then store_in_card. Every
+               none while its rule is disabled; then store_in_card, which
+               the card's filter does not stop for a release the owner picked
+               (torrent.picked; a pick of a release not stored yet is a hidden
+               row that store_in_card fills). Every
                outcome removes the queue row, the only automatic removal.
    ManualResolve = resolve_with_mikan_url: the owner names the show. Its card
                is there, comes back on, or is made (never pending review); the
@@ -39,7 +42,9 @@ EXTENDS Naturals
 CONSTANTS
     NonMikanAnswersFromCache,  \* resolver.py: "non_mikan" returns None, no fetch
     OwnersShowIsKept,          \* "owner" in the cache; FALSE: a resolve left the cache as it was
-    AnswerReadsTheCard         \* store_in_card; FALSE: a row "stored" whoever holds it
+    AnswerReadsTheCard,        \* store_in_card; FALSE: a row "stored" whoever holds it
+    PickBeatsFilter            \* a picked release passes the card's filter; FALSE:
+                               \* the code before, where no row kept the pick
 
 VARIABLES pageIsMikan, globallyFiltered, cache, queued, card, excludes, row,
           named, pipe, drain, refetchedNonMikan, said, sends
@@ -58,8 +63,9 @@ Init ==
     \* review, or disabled (deleted, or not active).
     /\ card \in {"none", "on", "review", "disabled"}
     /\ excludes \in BOOLEAN           \* that card's own filter rejects the name
-    \* That card's row of this torrent; "excluded": the owner left it out.
-    /\ row \in {"none", "waiting", "excluded"}
+    \* That card's row of this torrent; "excluded": the owner left it out;
+    \* "picked": the owner asked for it.
+    /\ row \in {"none", "waiting", "excluded", "picked"}
     /\ card = "none" => (row = "none" /\ ~excludes)
     /\ named = FALSE                  \* history: the owner named the show
     /\ pipe = "idle" /\ drain = "idle"
@@ -70,8 +76,10 @@ SetPc(p, v) == IF p = "pipe" THEN pipe' = v /\ UNCHANGED drain
                              ELSE drain' = v /\ UNCHANGED pipe
 Pc(p) == IF p = "pipe" THEN pipe ELSE drain
 
+Rejects(x, r) == x /\ ~(PickBeatsFilter /\ r = "picked")
+
 \* repositories/torrent.py get_sendable: what the next refresh sends.
-Sendable(c, x, r) == c = "on" /\ ~x /\ r = "waiting"
+Sendable(c, x, r) == c = "on" /\ r \in {"waiting", "picked"} /\ ~Rejects(x, r)
 
 \* Both take the feed's lock (concurrency/rss_lock.py shared_rss_locks()) with
 \* try_acquire and skip when it is held: RssPipeline.run_for_feed for the
@@ -113,7 +121,7 @@ Outcome(c, x, r) ==
     ELSE IF c = "disabled" THEN "disabled"
     ELSE IF r = "excluded" THEN "deselected"
     ELSE IF c = "review" THEN "held"
-    ELSE IF x THEN "filtered" ELSE "stored"
+    ELSE IF Rejects(x, r) THEN "filtered" ELSE "stored"
 
 RowAfter(c, x, r) ==
     IF r = "none" /\ (c = "review" \/ (c = "on" /\ ~x)) THEN "waiting" ELSE r
@@ -155,7 +163,9 @@ OwnerChangesCard ==
     /\ card # "none"
     /\ \/ card' = "disabled" /\ UNCHANGED <<excludes, row>>
        \/ card = "disabled" /\ card' = "on" /\ UNCHANGED <<excludes, row>>
-       \/ card = "review" /\ card' = "on" /\ row' \in {row, "excluded"} /\ UNCHANGED excludes
+       \/ /\ card = "review" /\ card' = "on" /\ UNCHANGED excludes
+          /\ row' \in {row, "excluded", "picked"}
+       \/ card = "on" /\ row = "waiting" /\ row' = "picked" /\ UNCHANGED <<card, excludes>>
        \/ excludes' = ~excludes /\ UNCHANGED <<card, row>>
     /\ said' = "nothing" /\ sends' = FALSE
     /\ UNCHANGED <<pageIsMikan, globallyFiltered, cache, queued, named, pipe, drain,
@@ -170,7 +180,7 @@ Next ==
 TypeOK ==
     /\ cache \in {"absent", "failed", "ok", "non_mikan", "owner"}
     /\ card \in {"none", "on", "review", "disabled"}
-    /\ row \in {"none", "waiting", "excluded"}
+    /\ row \in {"none", "waiting", "excluded", "picked"}
     /\ {pipe, drain} \subseteq {"idle", "resolving", "fetching", "show", "no_show"}
     /\ said \in Outcomes \cup {"nothing"}
 
@@ -192,5 +202,8 @@ AnswerIsTrue == said # "nothing" => ((said = "stored") <=> sends)
 
 \* A torrent the owner left out of the card is never sent for being resolved.
 DeselectedStaysOut == row = "excluded" => ~sends
+
+\* A release the owner picked is sent for a card that is on, whatever its filter.
+PickedIsSent == (said # "nothing" /\ row = "picked" /\ card = "on") => sends
 
 =============================================================================

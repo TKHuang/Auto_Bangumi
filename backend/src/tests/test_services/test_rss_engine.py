@@ -9,6 +9,7 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.services.rss_engine import RSSEngine
+from tests.fake_qbittorrent import holds_what_it_takes
 
 
 @pytest.fixture
@@ -69,6 +70,7 @@ def sample_torrent():
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 async def _add_series(session, title: str = "Test Anime", season: int = 1) -> Series:
     s = Series(
@@ -380,7 +382,8 @@ class TestDownloadBangumi:
     async def test_download_bangumi_rejected_by_downloader_marks_nothing(
         self, async_session, mock_downloader
     ):
-        """A rejected submit must not mark torrents downloaded or report success."""
+        """A rejected add marks nothing downloaded; the rows are stored and the
+        answer says how many wait."""
         from module.repositories import BangumiRepository, TorrentRepository
 
         bangumi_repo = BangumiRepository(async_session)
@@ -420,12 +423,11 @@ class TestDownloadBangumi:
         await async_session.commit()
 
         mock_downloader.add_torrents.assert_awaited_once()
-        assert result.ok is False
-        assert result.count == 0
+        assert (result.ok, result.count, result.waiting) == (True, 0, 2)
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
-        assert not any(t.downloaded for t in torrents)
+        assert [(t.downloaded, t.state) for t in torrents] == [(False, TorrentState.PENDING)] * 2
         refreshed = await bangumi_repo.get_by_id(bangumi.id)
-        assert refreshed.eps_collect is False
+        assert refreshed.eps_collect is True
 
     @pytest.mark.asyncio
     async def test_download_bangumi_with_filter(
@@ -497,7 +499,9 @@ class TestDownloadBangumi:
             "rss_link": "https://example.com/rss",
             "filter": "合集,繁体",  # Would exclude the selected batch torrent
         })
+        await torrent_repo.pick(["batchhash"], bangumi.id)
         await async_session.commit()
+        holds_what_it_takes(mock_downloader)
 
         with patch("module.services.rss_engine.RequestContent") as mock_request:
             mock_instance = MagicMock()
@@ -515,7 +519,6 @@ class TestDownloadBangumi:
                 async_session,
                 mock_downloader,
                 bangumi.id,
-                included_hashes=["batchhash"],
             )
 
         await async_session.commit()
@@ -554,7 +557,9 @@ class TestDownloadBangumi:
             "hash": "batchhash",
             "downloaded": False,
         })
+        await torrent_repo.pick(["batchhash"], bangumi.id)
         await async_session.commit()
+        holds_what_it_takes(mock_downloader)
 
         with patch("module.services.rss_engine.RequestContent") as mock_request:
             mock_instance = MagicMock()
@@ -572,7 +577,6 @@ class TestDownloadBangumi:
                 async_session,
                 mock_downloader,
                 bangumi.id,
-                included_hashes=["batchhash"],
             )
 
         await async_session.commit()
@@ -613,6 +617,7 @@ class TestDownloadBangumi:
              patch.object(settings.bangumi_manage, "eps_complete_from_source", True), \
              patch("module.services.rss_engine.RequestContent") as request, \
              patch("module.services.bangumi_download.create_downloader", return_value=mock_downloader):
+            holds_what_it_takes(mock_downloader)
             request.return_value.__enter__.return_value.get_torrents.side_effect = (
                 lambda *args, **kwargs: [Torrent(**item) for item in feed]
             )
@@ -637,9 +642,7 @@ class TestDownloadBangumi:
             assert mock_downloader.add_torrents.call_args.kwargs["urls"] == [
                 "https://example.com/keep", "https://example.com/new",
             ]
-            repeated = await RSSEngine.download_bangumi(
-                async_session, mock_downloader, bangumi.id, included_hashes=["keep", "drop"]
-            )
+            repeated = await RSSEngine.download_bangumi(async_session, mock_downloader, bangumi.id)
             assert repeated.ok is True
             assert repeated.count == 0
             mock_downloader.add_torrents.assert_awaited_once()

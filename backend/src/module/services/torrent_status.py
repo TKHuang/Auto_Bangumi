@@ -140,11 +140,11 @@ def _row_status(
     dispatch sends it (``waiting``); its newest attempt is being sent
     (``queued``), runs (its task's state, ``downloading`` while the list does
     not show the task) or failed after it was sent (``error``); ``online``
-    (``_Ledger.own_task``); the downloader unreachable; done as the homepage
-    card counts it (``done_since``, or the library has a video of it), else
-    ``missing``. An attempt that is over says nothing of a row queued again
-    since. A download whose task the owner removed (``task_gone``) did not
-    fail: it is just not there."""
+    (``_Ledger.own_task``); the downloader unreachable; sent and not held yet
+    (``queued``); done as the homepage card counts it (``done_since``, or the
+    library has a video of it), else ``missing``. An attempt that is over says
+    nothing of a row queued again since. A download whose task the owner
+    removed (``task_gone``) did not fail: it is just not there."""
     row = {"id": db_t.id, "name": db_t.name, "url": db_t.url, "downloaded": db_t.downloaded, "hash": db_t.hash}
     attempt = ledger.attempt(db_t)
     state = AttemptState(attempt.state) if attempt is not None else None
@@ -161,6 +161,9 @@ def _row_status(
         return row | {"status": online.state, "progress": online.progress, "hash": online.hash}
     if downloader_error is not None:
         return row | {"status": "downloader_unreachable", "progress": 0, "downloader_error": downloader_error}
+    if db_t.state == TorrentState.DOWNLOADING and not db_t.downloaded:
+        # Sent to qBittorrent, which has not the torrent yet.
+        return row | {"status": "queued", "progress": 0}
     done = db_t.id in ledger.library or done_since(
         downloaded=db_t.downloaded, renamed_at=db_t.renamed_at, newest_state=state,
         newest_finished_at=attempt.finished_at if attempt is not None else None,

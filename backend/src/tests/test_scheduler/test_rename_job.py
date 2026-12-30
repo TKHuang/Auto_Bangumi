@@ -18,7 +18,9 @@ class TestRenameJob:
     async def reset_lock(self):
         """Reset lock before each test."""
         rename_lock_module._rename_lock = asyncio.Lock()
-        yield
+        # Reading back what was sent has its own tests; it needs a database.
+        with patch.object(rename_module, "confirm_sent", AsyncMock()):
+            yield
         rename_lock_module._rename_lock = asyncio.Lock()
 
     def _make_session_cm(self, mock_session: AsyncMock):

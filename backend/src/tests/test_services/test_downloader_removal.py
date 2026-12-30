@@ -40,7 +40,6 @@ from module.services import (
     bangumi_download,
     bangumi_rules,
     download_removal,
-    download_submit,
     rss_feeds,
     version_center,
 )
@@ -112,6 +111,10 @@ class Desk:
         await self.refresh()
         await self.tick()
         qbittorrent._last_rename = float("-inf")
+        await self.age()
+
+    async def age(self) -> None:
+        """What was sent was sent long ago."""
         async with self.sessions() as session:
             await session.execute(update(Torrent).values(updated_at=datetime(2026, 1, 1)))
             await session.commit()
@@ -473,6 +476,7 @@ class TestDownloadAgain:
         with pytest.raises(Died):
             await desk.download_again(torrent.id)
         await desk.tick()
+        await desk.age()  # a send that died before the add does not come any more
         await desk.download()
         assert desk.files() == ["Show S01E01.mkv"]
         await desk.agree()
@@ -525,7 +529,8 @@ class TestAFetchThatEndsLate:
         url, served = row.url, desk.client.served.pop(row.url)
         await desk.add(row)
         await desk.refresh()
-        assert (await desk.one(Torrent)).downloaded and desk.client.torrents == {}
+        sent = await desk.one(Torrent)
+        assert (sent.downloaded, sent.state) == (False, TorrentState.DOWNLOADING) and desk.client.torrents == {}
 
         assert (await desk.act("delete_rule", card)).status
         assert len(await desk.rows(DownloaderRemoval)) == 1
@@ -572,23 +577,6 @@ class TestAFetchThatEndsLate:
         desk.client.hold(torrent.url, "/downloads/mine")
         await desk.tick()
         assert set(desk.client.torrents) == {torrent.hash}
-
-
-class TestASubmitTakenBack:
-    async def test_a_rollback_that_dies_is_finished_and_its_rows_wait_again(self, desk, fails):
-        card = await desk.show(1)
-        torrent = await desk.one(Torrent)
-        fails("torrents_delete", Died(), landed=True)
-        async with desk.sessions() as session:
-            with checked_entry("rollback"), pytest.raises(Died):
-                await download_submit.undo_submitted(session, desk.qb, [torrent.hash], {card})
-        assert not (await desk.one(Torrent)).downloaded
-        async with desk.sessions() as session, serialized(session):
-            long_ago = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=6)
-            await session.execute(update(DownloaderRemoval).values(created_at=long_ago))
-            await session.commit()
-        await desk.tick()
-        await desk.agree()
 
 
 KEPT = "Show S01E01.mkv"

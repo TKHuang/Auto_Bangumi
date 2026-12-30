@@ -556,7 +556,6 @@ async function doSubscribe(deleteFiles: boolean) {
         only.included_hashes,
         only.excluded_hashes
       );
-      message.success(t('notify.update_success'));
     } else {
       answer = await apiDownload.subscribeBatch(
         list,
@@ -565,7 +564,16 @@ async function doSubscribe(deleteFiles: boolean) {
         deleteFiles,
         selections
       );
-      message.success(t('rss.subscribe_success_count', { count: list.length }));
+    }
+    // The server says what was subscribed; a count of the request would call
+    // a card done whose torrents still wait.
+    const waiting = !!answer.data?.waiting;
+    if (list.length === 1 && !waiting) {
+      message.success(t('notify.update_success'));
+    } else {
+      message[waiting ? 'warning' : 'success'](
+        returnUserLangText({ en: answer.msg_en, 'zh-CN': answer.msg_zh })
+      );
     }
     const left = answer.data?.left;
     if (left) {

@@ -257,7 +257,7 @@ class TestFailuresStayVisible:
 
 
 class TestTheSendReadsTheRowAgain:
-    @pytest.mark.parametrize("change", ["disabled", "excluded", "filtered"])
+    @pytest.mark.parametrize("change", ["disabled", "excluded"])
     async def test_a_change_after_the_queue_and_before_the_send_sends_nothing(self, world, monkeypatch, change):
         td, client = world
         torrent = await td.torrent(EP, length=700)
@@ -270,10 +270,7 @@ class TestTheSendReadsTheRowAgain:
                 assert (await disable_rule(td.session, torrent.bangumi_id, delete_files=False)).status_code == 200
         else:
             async with serialized(td.session):
-                if change == "excluded":
-                    (await td.session.get(Torrent, torrent.id)).state = TorrentState.EXCLUDED
-                else:
-                    (await td.session.get(Bangumi, torrent.bangumi_id)).filter = "Show - 01"
+                (await td.session.get(Torrent, torrent.id)).state = TorrentState.EXCLUDED
                 await td.session.commit()
         release.set()
         await settled()
@@ -860,8 +857,7 @@ async def set_filter(client, torrent, pattern: str) -> None:
 
 
 class TestARowTheDispatchSkipsIsNeverQueued:
-    async def test_a_row_its_own_bangumis_filter_excludes_is_refused_and_never_reads_queued(self, world,
-                                                                                         monkeypatch):
+    async def test_a_download_picks_a_row_its_own_bangumis_filter_excludes(self, world, monkeypatch):
         td, client = world
         torrent = await td.torrent(EP, length=700)
         stale_vendor_listing(monkeypatch, torrent)
@@ -870,33 +866,30 @@ class TestARowTheDispatchSkipsIsNeverQueued:
         response = await redownload(client, torrent.id)
         await settled()
 
-        assert response.status_code == 400
-        assert "filter" in response.json()["msg_en"]
-        assert (await listed_row(client, torrent))["status"] == "error"
+        assert response.status_code == 200
+        assert (await listed_row(client, torrent))["status"] == "downloading"
         await scheduled_refresh()
-        assert (await listed_row(client, torrent))["status"] == "error"
-        assert sends(td) == [] and await td.attempts() == []
-        assert not (await td.torrent_row(torrent.id)).downloaded
+        assert len(sends(td)) == 1
+        assert (await td.torrent_row(torrent.id)).picked
 
     async def test_a_mixed_batch_queues_and_sends_only_the_rows_the_dispatch_sends(self, world, monkeypatch):
         td, client = world
         wanted = await td.torrent(EP, length=700)
-        filtered = await td.torrent("[Fixture] Show - 02.mkv", length=700)
+        excluded = await td.torrent("[Fixture] Show - 02.mkv", length=700)
         disabled = await td.torrent("[Fixture] Show - 03.mkv", length=700)
-        stale_vendor_listing(monkeypatch, wanted, filtered, disabled)
-        await set_filter(client, filtered, "Show - 02")
+        stale_vendor_listing(monkeypatch, wanted, excluded, disabled)
         async with serialized(td.session):
+            (await td.session.get(Torrent, excluded.id)).state = TorrentState.EXCLUDED
             (await td.session.get(Bangumi, disabled.bangumi_id)).deleted = True
             await td.session.commit()
 
-        answers = [(await redownload(client, t.id)).status_code for t in (wanted, filtered, disabled)]
+        answers = [(await redownload(client, t.id)).status_code for t in (wanted, excluded, disabled)]
         await settled()
 
         assert answers == [200, 400, 400]
         assert [a.torrent_id for a in await td.attempts()] == [wanted.id]
         assert len(sends(td)) == 1
-        assert [(await listed_row(client, t))["status"] for t in (wanted, filtered, disabled)] == [
-            "downloading", "error", "error"]
+        assert [(await listed_row(client, t))["status"] for t in (wanted, disabled)] == ["downloading", "error"]
         assert (await listed_row(client, wanted))["downloaded"] is True
 
 
@@ -914,17 +907,13 @@ def slow_folder(td, monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
     return making, release
 
 
-async def owner_change(client, torrent, change: str) -> None:
-    if change == "disable":
-        response = await client.delete(f"/api/v1/bangumi/disable/{torrent.bangumi_id}", params={"file": "false"})
-        assert response.status_code == 200, response.text
-    else:
-        await set_filter(client, torrent, "Show - 01")
+async def disable(client, torrent) -> None:
+    response = await client.delete(f"/api/v1/bangumi/disable/{torrent.bangumi_id}", params={"file": "false"})
+    assert response.status_code == 200, response.text
 
 
 class TestAChangeBeforeTheSendBeganWithdrawsIt:
-    @pytest.mark.parametrize("change", ["disable", "filter"])
-    async def test_a_change_saved_while_the_folder_is_made_sends_nothing(self, world, monkeypatch, change):
+    async def test_a_disable_saved_while_the_folder_is_made_sends_nothing(self, world, monkeypatch):
         td, client = world
         torrent = await td.torrent(EP, length=700)
         making, release = slow_folder(td, monkeypatch)
@@ -934,7 +923,7 @@ class TestAChangeBeforeTheSendBeganWithdrawsIt:
         (attempt,) = await td.attempts()
         assert attempt.state is AttemptState.SUBMITTING
         try:
-            await asyncio.wait_for(owner_change(client, torrent, change), timeout=5)
+            await asyncio.wait_for(disable(client, torrent), timeout=5)
         finally:
             release.set()
         await settled()
@@ -954,12 +943,12 @@ class TestAChangeBeforeTheSendBeganWithdrawsIt:
         making, release = slow_folder(td, monkeypatch)
         await queue(client, torrent.id)
         await asyncio.wait_for(making.wait(), timeout=5)
-        await set_filter(client, torrent, "Show - 01")
+        await disable(client, torrent)
         release.set()
         await settled()
         assert (await listed_row(client, torrent))["status"] != "queued"
 
-        await set_filter(client, torrent, "")
+        assert (await client.patch(f"/api/v1/bangumi/enable/{torrent.bangumi_id}")).status_code == 200
         assert (await listed_row(client, torrent))["status"] == "queued"
         await scheduled_refresh()
 
@@ -981,7 +970,7 @@ class TestAChangeBeforeTheSendBeganWithdrawsIt:
         await queue(client, torrent.id)
         await asyncio.wait_for(at_cloud.wait(), timeout=5)
         try:
-            await asyncio.wait_for(owner_change(client, torrent, "disable"), timeout=5)
+            await asyncio.wait_for(disable(client, torrent), timeout=5)
         finally:
             release.set()
         await settled()

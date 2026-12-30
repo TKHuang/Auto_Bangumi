@@ -22,7 +22,7 @@ from module.mikan.account_client import SITE_CHANGED, MikanAccountError
 from module.mikan.parser import build_canonical_bangumi_url
 from module.models.rss import RSSUpdate
 from module.repositories.bangumi import BangumiRepository
-from module.services import bangumi_rules, download_submit, subscription
+from module.services import bangumi_rules, subscription
 from module.services.bangumi_merge import undo_and_commit
 from module.services.mikan_errors import ServiceError
 from module.services.pending_enrichment import PendingEnrichmentService
@@ -214,97 +214,6 @@ async def test_f3_a_confirmation_of_a_card_whose_id_another_card_took_is_asked_a
         shown=await unsub_shown(db_session, 1),
     )
     assert set(result["deleted_bangumi_ids"]) == {1, new.bangumi_id}
-
-
-# ------------------------------------------ F4: a failed season collect
-
-
-def _collect_fixture(downloader, info_hash):
-    held: set[str] = set()
-
-    async def add(**_kwargs):
-        held.add(info_hash)
-        return True
-
-    async def delete(hashes, *_a, **_k):
-        held.difference_update(hashes)
-        return True
-
-    async def holds(hashes):
-        return {h for h in hashes if h in held}
-
-    downloader.torrents_info.return_value = []
-    downloader.held_hashes.side_effect = holds
-    downloader.add_torrents.side_effect = add
-    downloader.torrents_delete.side_effect = delete
-    return held
-
-
-async def _two_cards_on_one_feed(db_session):
-    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
-    await _rule(db_session, 1, rss_id=1, mikan_id=11, hashes=())
-    await _rule(db_session, 2, rss_id=1, mikan_id=22, hashes=())
-    await db_session.commit()
-
-
-async def _submit_for_card_2(db_session, downloader, info_hash):
-    async with _other_session(db_session) as other:
-        async with downloader_lane(), serialized(other):
-            row = Torrent(bangumi_id=2, rss_id=1, name="B", url="u", hash=info_hash)
-            other.add(row)
-            await other.commit()
-            result = await download_submit.submit(other, downloader, "/b", [row])
-            await download_submit.mark_submitted(other, 2, result)
-            await other.commit()
-
-
-async def _collect_card_1(db_session, downloader, mark_submitted, info_hash):
-    from module.services import collector
-    from tests.test_services.test_collector import _posted
-
-    card = await BangumiRepository(db_session).get_by_id(1)
-    rows = [SimpleNamespace(name="ep1", url="u", homepage="http://local.invalid", hash=info_hash)]
-    with patch("asyncio.to_thread", return_value=rows), patch.object(collector, "mark_submitted", mark_submitted):
-        await collector.SeasonCollectorService.collect_season(db_session, downloader, _posted(card.series, card))
-
-
-async def test_f4_a_submit_sent_while_a_collect_fails_waits_and_keeps_its_task(db_session):
-    info_hash = "5" * 40
-    downloader = AsyncMock()
-    held = _collect_fixture(downloader, info_hash)
-    await _two_cards_on_one_feed(db_session)
-    other: list[asyncio.Task] = []
-
-    async def record_fails_while_card_2_submits(*_args):
-        other.append(asyncio.create_task(_submit_for_card_2(db_session, downloader, info_hash)))
-        await _still_waiting(other[0])
-        raise RuntimeError("fixture: recording card 1's collect failed")
-
-    with pytest.raises(RuntimeError, match="recording card 1"):
-        await _collect_card_1(db_session, downloader, record_fails_while_card_2_submits, info_hash)
-    await asyncio.wait_for(other[0], 3)
-
-    assert info_hash in held
-    db_session.expire_all()
-    row = (await db_session.execute(select(Torrent).where(Torrent.bangumi_id == 2))).scalar_one()
-    assert row.downloaded
-
-
-async def test_f4_a_failed_collect_keeps_a_task_another_card_recorded_before_it(db_session):
-    info_hash = "5" * 40
-    downloader = AsyncMock()
-    held = _collect_fixture(downloader, info_hash)
-    await _two_cards_on_one_feed(db_session)
-    await _submit_for_card_2(db_session, downloader, info_hash)
-
-    async def record_fails(*_args):
-        raise RuntimeError("fixture: recording card 1's collect failed")
-
-    with pytest.raises(RuntimeError, match="recording card 1"):
-        await _collect_card_1(db_session, downloader, record_fails, info_hash)
-
-    assert info_hash in held
-    assert all(info_hash not in call.args[0] for call in downloader.torrents_delete.await_args_list)
 
 
 # ----------------------------- F5: a pending row replaced under one hash

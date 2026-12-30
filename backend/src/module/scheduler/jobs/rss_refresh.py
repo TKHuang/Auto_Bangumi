@@ -10,10 +10,9 @@ Flow per RSS feed:
        - per-RSS concurrency lock (skip-if-held)
        - Mikan enrichment (resolve → create bangumi + torrent)
        - pending queue for unresolvable items
-  4. After all feeds, trigger downloader for any un-downloaded torrents.
-     With PikPak (the inbox) this runs once more after the feeds, whether
-     any feed was read or not: a re-download the owner queued is sent even
-     while the only feed is disabled or cannot be read.
+  4. After all feeds, once, whether any feed was read or not, send every
+     torrent that waits: a re-download the owner queued is sent even while
+     the only feed is disabled or cannot be read.
      A re-download the owner queues is also sent at once, through the same
      ``_submit_to_inbox`` (``wake_inbox_dispatch``); this pass catches what
      a lost wake left. Each re-download that wake sends (its attempt live
@@ -34,29 +33,20 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  # used in type hints below
 
-from ...concurrency.mutation import (
-    checked_entry,
-    downloader_lane,
-    outside_queue,
-    serialized,
-)
+from ...concurrency.mutation import checked_entry, serialized
 from ...concurrency.rss_lock import shared_rss_locks
 from ...concurrency.seen import NETWORK_TIMEOUT, look, still
 from ...conf import settings
 from ...database.engine import AsyncSessionLocal
-from ...domain.filters import excludes_by_filter
 from ...domain.inbox_paths import InboxPathError
 from ...domain.ledger_states import AttemptState
-from ...domain.value_objects import folder_key
 from ...mikan.parser import extract_mikan_ids_from_rss
 from ...repositories.bangumi import BangumiRepository
 from ...repositories.ledger import LedgerRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_removal import finish_downloader_removals
-from ...services.download_submit import SubmitResult, submit
+from ...services.download_submit import confirm_sent, send
 from ...services.downloader import create_downloader
-from ...services.downloader.factory import path_downloader
 from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
 from ...services.mikan_resolver import open_mikan_resolver
@@ -79,38 +69,31 @@ async def _trigger_downloads(
     session: AsyncSession,
     downloader,
 ) -> None:
-    """Send every torrent ``get_downloadable`` returns to the downloader.
+    """Send every torrent ``get_sendable`` returns to the downloader.
 
-    One torrent at a time, each one turn of the downloader lane: READ it
-    again in a queue turn, NETWORK through ``submit`` (which hands the
-    queue back while the downloader answers), then a SHORT WRITE of that
-    one row in the next queue turn, committed before the lane moves on. So
-    no SQLite write lock is held while the downloader answers, a WebUI edit
-    never waits for the downloader, a WebUI change that deletes or moves
-    tasks waits for at most one submit, and the rest of the run sees what
-    the WebUI wrote meanwhile:
-
-    - a disable, delete or move of the bangumi waits for the one submit in
-      flight, then sees it recorded and acts on its task with the user's
-      own choice of keeping or deleting files; later rows of that bangumi
-      get no more submits;
-    - a row the user re-downloaded or moved meanwhile is not overwritten;
-    - a write that fails (``database is locked``) loses only its own row,
-      which stays undownloaded for the next refresh, like a rejected submit.
+    First the rows sent before are read back (``confirm_sent``). Then one
+    torrent at a time, each through ``send`` in its own turns of the
+    downloader lane and the queue, committed before the lane moves on. So no
+    SQLite write lock is held while the downloader answers, a WebUI edit never
+    waits for the downloader, a WebUI change that deletes or moves tasks waits
+    for at most one send, and the rest of the run sees what the WebUI wrote
+    meanwhile: a disable or delete of the bangumi stops the later rows, and a
+    write that fails (``database is locked``) loses only its own row, which
+    the next refresh reads back.
     """
     torrent_repo = TorrentRepository(session)
     if ledger_enabled(settings):
         await _submit_to_inbox(session)
         return
-    downloader = path_downloader(downloader)
-    downloadable = await torrent_repo.get_downloadable()
-    if not downloadable:
-        return
-
-    owners = [(t.id, t.bangumi_id) for t in downloadable]
-    for torrent_id, bangumi_id in owners:
-        async with downloader_lane(), serialized(session):
-            await _submit_one(session, downloader, torrent_id, bangumi_id)
+    await confirm_sent(session, downloader)
+    waiting = [torrent.id for torrent in await torrent_repo.get_sendable()]
+    await session.commit()
+    for torrent_id in waiting:
+        try:
+            await send(session, downloader, [torrent_id])
+        except Exception as exc:
+            await session.rollback()
+            logger.error("[rss_refresh] download failed for torrent %s: %s", torrent_id, exc)
 
 
 async def _submit_to_inbox(
@@ -122,7 +105,7 @@ async def _submit_to_inbox(
     those, only these) to its own inbox folder (``InboxService.submit``,
     which takes the lane and its own queue turns, and reads the row again in
     the turn that creates the attempt and in the one that begins the send),
-    then the row marked downloaded in a queue turn, as ``_submit_one`` does,
+    then the row marked downloaded in a queue turn (``_record_submitted``),
     only while a live attempt holds it (a ``throttled`` send, or a folder or
     listing that failed, waits ``submitting`` for ``recover_submitting``,
     which asks the owner again where its send begins and puts the row back
@@ -181,10 +164,7 @@ async def _submit_to_inbox(
                 logger.info("[rss_refresh] torrent %s was not sent again: attempt %s (%s) already holds it "
                             "(uq_attempt_live); the row is only marked downloaded", name, holder.id,
                             AttemptState(holder.state).value)
-            await _record_submitted(
-                session, row, name,
-                SubmitResult(ok=True, save_path=save_path, submitted=[row.torrent_hash], added=[]),
-            )
+            await _record_submitted(session, row, name, save_path)
         if on_submitted is not None:
             on_submitted()
 
@@ -245,96 +225,6 @@ async def _send_woken() -> None:
         _waking = False
 
 
-async def _submit_one(
-    session: AsyncSession, downloader, torrent_id: int, bangumi_id: int
-) -> None:
-    """Submit and record one torrent, in the lane and the queue."""
-    rows = await TorrentRepository(session).downloadable_with_owner(torrent_id)
-    if rows is None:
-        return
-    torrent, bangumi = rows
-    if bangumi.id != bangumi_id:
-        return
-
-    if excludes_by_filter(torrent.name, bangumi.filter):
-        logger.debug(
-            "[rss_refresh] skip filtered torrent: bangumi=%s name=%s filter=%s",
-            bangumi.id,
-            torrent.name,
-            bangumi.filter,
-        )
-        return
-
-    row = _Submitted(torrent_id, torrent.hash, bangumi.id)
-    named = torrent.pikpak_cloud_path
-    if torrent.hash and named and folder_key(named) != folder_key(bangumi.save_path):
-        if not await _settle_other_folder(session, downloader, row, torrent.name, named):
-            return
-
-    try:
-        result = await submit(session, downloader, bangumi.save_path, [torrent])
-    except Exception as exc:
-        logger.error(
-            "[rss_refresh] download failed for torrent %s: %s",
-            torrent.name, exc,
-        )
-        return
-    if not result.ok:
-        return
-    logger.debug(
-        "[rss_refresh] triggered download: name=%s save_path=%s",
-        torrent.name, result.save_path,
-    )
-    await _record_submitted(session, row, torrent.name, result)
-
-
-async def _settle_other_folder(
-    session: AsyncSession, downloader, row: "_Submitted", torrent_name: str, named: str
-) -> bool:
-    """A row waiting for the downloader names another folder than its
-    bangumi's: a merge undo moved it back after a submit for the winner whose
-    record write was lost. Returns whether to submit it now.
-
-    A hash the downloader holds is in that folder: record it there and do not
-    submit (a second submit leaves the task where it is). Otherwise forget the
-    folder, committed before the submit, so a record write that fails after
-    it cannot leave the row naming a folder its task is not in. A task that
-    still has to be deleted goes first.
-    """
-    if not await finish_downloader_removals(session, downloader, [row.torrent_hash], submitting=True):
-        return False
-    try:
-        async with outside_queue(session):
-            held = {h.lower() for h in await downloader.held_hashes([row.torrent_hash])}
-    except Exception as exc:
-        logger.warning(
-            "[rss_refresh] cannot tell whether %s is already downloading; the "
-            "next refresh tries again: %s",
-            torrent_name, exc,
-        )
-        return False
-    if row.torrent_hash.lower() in held:
-        await _record_submitted(
-            session, row, torrent_name,
-            SubmitResult(ok=True, save_path=named, submitted=[row.torrent_hash], added=[]),
-        )
-        return False
-    try:
-        cleared = await TorrentRepository(session).clear_location_if_downloadable(
-            row.torrent_id, row.torrent_hash, row.bangumi_id
-        )
-        await session.commit()
-    except Exception as exc:
-        await session.rollback()
-        logger.error(
-            "[rss_refresh] could not clear the old folder of %s; the next "
-            "refresh tries again: %s",
-            torrent_name, exc,
-        )
-        return False
-    return cleared
-
-
 @dataclass(frozen=True)
 class _Submitted:
     """The row a submit was for. SQLite reuses the id of a deleted row, so
@@ -349,9 +239,9 @@ async def _record_submitted(
     session: AsyncSession,
     row: _Submitted,
     torrent_name: str,
-    result: SubmitResult,
+    save_path: str,
 ) -> None:
-    """Record one accepted submit and commit it.
+    """Record one torrent sent to the inbox and commit it.
 
     A failed write is rolled back, which expires every ORM object in the
     session; callers read their rows again before using them. A row that
@@ -361,7 +251,7 @@ async def _record_submitted(
     torrent_repo = TorrentRepository(session)
     try:
         recorded = await torrent_repo.mark_downloaded_if_downloadable(
-            row.torrent_id, row.torrent_hash, row.bangumi_id, result.save_path
+            row.torrent_id, row.torrent_hash, row.bangumi_id, save_path
         )
         await session.commit()
     except Exception as exc:
@@ -488,6 +378,105 @@ def is_refresh_in_progress() -> bool:
     return _rss_refresh_lock.locked()
 
 
+async def _refresh_feeds(session: AsyncSession, downloader, rss_id: int | None) -> None:
+    """Read the feeds (``rss_id``'s only, when given) into rows."""
+    lock_registry = shared_rss_locks()
+
+    async with open_mikan_resolver(session) as resolver:
+        pipeline = RssPipeline(
+            session,
+            lock_registry=lock_registry,
+            mikan_resolver=resolver,
+        )
+
+        rss_repo = RSSRepository(session)
+        if rss_id is None:
+            rss_rows = await rss_repo.get_enabled()
+        else:
+            one = await rss_repo.get_by_id(rss_id)
+            rss_rows = [one] if one else []
+        rss_items = [_Feed.of(row) for row in rss_rows]
+
+        for rss in rss_items:
+            # The feed as it is before its fetch: what the fetch and
+            # every item resolved from it rely on (concurrency/seen.py).
+            seen = await look(session, feeds=[rss.id])
+            await session.commit()
+            if seen.value("feed", rss.id, "url") != rss.url:
+                continue
+            if rss_id is None and not seen.value("feed", rss.id, "enabled"):
+                # Disabled after this run listed it (Wave 3B H8):
+                # the scheduled run reads enabled feeds only.
+                continue
+            try:
+                async with asyncio.timeout(NETWORK_TIMEOUT):
+                    raw_torrents = await RSSEngine.parse_rss_feed(rss.url)
+            except Exception as exc:
+                logger.error(
+                    "[rss_refresh] fetch failed rss_id=%d name=%s: %s",
+                    rss.id, rss.name, exc,
+                )
+                async with serialized(session):
+                    if await still(session, seen):
+                        await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
+                    await session.commit()
+                continue
+
+            feed_items: list[FeedItem] = []
+            for torrent in raw_torrents:
+                if not torrent.hash:
+                    logger.debug(
+                        "[rss_refresh] skip torrent with no hash: %s",
+                        torrent.name,
+                    )
+                    continue
+
+                feed_items.append(
+                    await asyncio.to_thread(
+                        feed_item,
+                        info_hash=torrent.hash,
+                        raw_name=torrent.name,
+                        homepage=torrent.homepage,
+                        url=torrent.url,
+                        rss_id=rss.id,
+                        rss_link=rss.url,
+                    )
+                )
+
+            pipeline_result = await pipeline.run_for_feed(rss.id, feed_items, seen=seen)
+            logger.info(
+                "[rss_refresh] rss_id=%d name=%s pipeline=%s",
+                rss.id, rss.name, pipeline_result,
+            )
+
+            if pipeline_result.skipped_locked:
+                logger.info(
+                    "[rss_refresh] rss_id=%d name=%s skipped status update because lock was held",
+                    rss.id,
+                    rss.name,
+                )
+                continue
+
+            async with serialized(session):
+                changed = not await still(session, seen)
+                if not changed:
+                    await rss_repo.update_status(rss.id, "Success", None)
+                await session.commit()
+            if changed:
+                logger.info(
+                    "[rss_refresh] rss_id=%d changed while it was refreshed; the next refresh reads it again",
+                    rss.id,
+                )
+                continue
+
+            await _run_eps_completion(
+                session,
+                downloader,
+                rss_id=rss.id,
+            )
+            await session.commit()
+
+
 async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
     """Single-pass refresh — used by both the scheduler job and the
     ``/api/v1/rss/refresh/...`` endpoints so both paths share the same
@@ -495,115 +484,23 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
 
     Pass ``rss_id`` to scope the pass to a single feed (manual refresh of
     one RSS subscription); ``None`` iterates every enabled feed (cron tick
-    or "Refresh all" button).
+    or "Refresh all" button). Whatever the feeds do (none is enabled, a fetch
+    fails), the pass then sends every torrent that waits, once: rows that wait
+    are not tied to any feed that is read.
     """
     try:
         async with AsyncSessionLocal() as session:
             downloader = create_downloader(settings)
-            lock_registry = shared_rss_locks()
-
-            async with open_mikan_resolver(session) as resolver:
-                pipeline = RssPipeline(
-                    session,
-                    lock_registry=lock_registry,
-                    mikan_resolver=resolver,
-                )
-
-                rss_repo = RSSRepository(session)
-                if rss_id is None:
-                    rss_rows = await rss_repo.get_enabled()
-                else:
-                    one = await rss_repo.get_by_id(rss_id)
-                    rss_rows = [one] if one else []
-                rss_items = [_Feed.of(row) for row in rss_rows]
-
-                for rss in rss_items:
-                    # The feed as it is before its fetch: what the fetch and
-                    # every item resolved from it rely on (concurrency/seen.py).
-                    seen = await look(session, feeds=[rss.id])
-                    await session.commit()
-                    if seen.value("feed", rss.id, "url") != rss.url:
-                        continue
-                    if rss_id is None and not seen.value("feed", rss.id, "enabled"):
-                        # Disabled after this run listed it (Wave 3B H8):
-                        # the scheduled run reads enabled feeds only.
-                        continue
-                    try:
-                        async with asyncio.timeout(NETWORK_TIMEOUT):
-                            raw_torrents = await RSSEngine.parse_rss_feed(rss.url)
-                    except Exception as exc:
-                        logger.error(
-                            "[rss_refresh] fetch failed rss_id=%d name=%s: %s",
-                            rss.id, rss.name, exc,
-                        )
-                        async with serialized(session):
-                            if await still(session, seen):
-                                await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
-                            await session.commit()
-                        continue
-
-                    feed_items: list[FeedItem] = []
-                    for torrent in raw_torrents:
-                        if not torrent.hash:
-                            logger.debug(
-                                "[rss_refresh] skip torrent with no hash: %s",
-                                torrent.name,
-                            )
-                            continue
-
-                        feed_items.append(
-                            await asyncio.to_thread(
-                                feed_item,
-                                info_hash=torrent.hash,
-                                raw_name=torrent.name,
-                                homepage=torrent.homepage,
-                                url=torrent.url,
-                                rss_id=rss.id,
-                                rss_link=rss.url,
-                            )
-                        )
-
-                    pipeline_result = await pipeline.run_for_feed(rss.id, feed_items, seen=seen)
-                    logger.info(
-                        "[rss_refresh] rss_id=%d name=%s pipeline=%s",
-                        rss.id, rss.name, pipeline_result,
-                    )
-
-                    if pipeline_result.skipped_locked:
-                        logger.info(
-                            "[rss_refresh] rss_id=%d name=%s skipped status update because lock was held",
-                            rss.id,
-                            rss.name,
-                        )
-                        continue
-
-                    async with serialized(session):
-                        changed = not await still(session, seen)
-                        if not changed:
-                            await rss_repo.update_status(rss.id, "Success", None)
-                        await session.commit()
-                    if changed:
-                        logger.info(
-                            "[rss_refresh] rss_id=%d changed while it was refreshed; the next refresh reads it again",
-                            rss.id,
-                        )
-                        continue
-
-                    await _run_eps_completion(
-                        session,
-                        downloader,
-                        rss_id=rss.id,
-                    )
-                    await session.commit()
-
-                    if not ledger_enabled(settings):
-                        await _trigger_downloads(session, downloader)
-                        await session.commit()
-
-                if ledger_enabled(settings):
-                    await _trigger_downloads(session, downloader)
-                    await session.commit()
-
+            failed: Exception | None = None
+            try:
+                await _refresh_feeds(session, downloader, rss_id)
+            except Exception as exc:
+                await session.rollback()
+                failed = exc
+            await _trigger_downloads(session, downloader)
+            await session.commit()
+            if failed is not None:
+                raise failed
             logger.info("[rss_refresh] job completed successfully")
             return RefreshRunResult(ok=True)
 

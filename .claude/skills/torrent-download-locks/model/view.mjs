@@ -1,7 +1,7 @@
 const t = 1;
 
 const torrent = (v) => {
-  if (v.ref === "submitted" && v.refRow === t) return "已送出，還沒記錄";
+  if (v.sent.includes(t)) return "已送出，還沒確認";
   if (v.task[t] === 0) return v.recorded[t] ? "檔案已刪除" : "等待下載";
   if (v.owed.includes(t)) return "舊檔案待刪";
   const where = v.recorded[t] ? v.recFolder[t] : v.owner[t];
@@ -24,10 +24,14 @@ const labels = {
   RefreshPicks: "更新挑中它",
   RefreshLocks: "更新挑中它",
   RefreshReads: "更新挑中它",
+  RefreshChecks: "更新問下載器有沒有這個任務",
+  RefreshMarks: "更新先寫下要送到哪個資料夾",
   RefreshSubmits: "更新送給下載器",
-  RefreshRecords: "更新寫下結果",
-  RefreshAdopts: "下載器已有這個任務，記下它的資料夾",
-  RefreshClearsFolder: "下載器沒有這個任務，清掉舊資料夾",
+  RefreshRecords: "更新向下載器確認",
+  RefreshStops: "更新中斷",
+  Confirm: "之後的更新向下載器確認",
+  FetchLands: "下載器抓到種子",
+  FetchFails: "下載器抓不到種子",
   Decide: "你停用並刪除檔案（存檔並記下要刪的檔案）",
   TickTakes: "開始刪除",
   RefreshRemovesFirst: "送出前先刪掉舊檔案",

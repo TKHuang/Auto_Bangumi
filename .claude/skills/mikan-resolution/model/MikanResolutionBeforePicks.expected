@@ -1,0 +1,4 @@
+# The code before: the owner's selection lived only in the request that made
+# it, so the next refresh filtered the release out again.
+TypeOK pass
+PickedIsSent fail

@@ -69,6 +69,7 @@ def _serialize_torrent(t: Torrent) -> dict:
         "homepage": t.homepage,
         "downloaded": t.downloaded,
         "state": t.state.value if t.state is not None else None,
+        "picked": t.picked,
     }
 
 
@@ -311,10 +312,8 @@ class BangumiMergeService:
         loser.deleted = bool(snapshot.get("deleted", False))
         loser.active = bool(snapshot.get("active", True))
 
-        # Move back torrents we had transferred to the winner. A row not
-        # recorded as downloaded may have been submitted for the winner with
-        # its record write lost: name the winner's folder on it, and the
-        # loser's refresh asks the downloader before submitting it again.
+        # Move back torrents we had transferred to the winner. A row sent for
+        # the winner names the winner's folder since before the send.
         moved_ids: list[int] = json.loads(history.moved_torrent_ids or "[]")
         back: list[int] = []
         for tid in moved_ids:
@@ -322,8 +321,6 @@ class BangumiMergeService:
             if t is not None and t.bangumi_id == history.winner_bangumi_id:
                 t.bangumi_id = history.loser_bangumi_id
                 back.append(t.id)
-                if not t.downloaded and t.pikpak_cloud_path is None:
-                    t.pikpak_cloud_path = winner.save_path
         await self.session.flush()
         await self._rehouse(back, winner, loser)
 
@@ -338,6 +335,7 @@ class BangumiMergeService:
                 hash=t_dict["hash"],
                 homepage=t_dict.get("homepage"),
                 downloaded=t_dict.get("downloaded", False),
+                picked=t_dict.get("picked", False),
             )
             state_str = t_dict.get("state")
             if state_str is not None:

@@ -301,6 +301,9 @@ async function activateSelected() {
   activationStates.value = new Map();
   let successCount = 0;
   let failCount = 0;
+  // Activated, but their torrents are not with the downloader yet.
+  let waitingCount = 0;
+  let waitingTorrents = 0;
   const ids = Array.from(selectedIds.value);
 
   for (const id of ids) {
@@ -317,9 +320,19 @@ async function activateSelected() {
       const excluded = getTorrentsExclude(id)
         .map((t) => t.hash)
         .filter((h): h is string => h !== null);
-      await apiBangumi.activatePending(id, filterStr, included, excluded);
+      const { data } = await apiBangumi.activatePending(
+        id,
+        filterStr,
+        included,
+        excluded
+      );
       setActivationState(id, 'success');
-      successCount++;
+      if (data?.waiting) {
+        waitingCount++;
+        waitingTorrents += data.waiting;
+      } else {
+        successCount++;
+      }
     } catch (e) {
       console.error(`Failed to activate bangumi ${id}:`, e);
       setActivationState(id, 'error');
@@ -333,7 +346,17 @@ async function activateSelected() {
 
   if (successCount > 0) {
     message.success(t('rss.activated_success_count', { count: successCount }));
-    emit('activated', successCount);
+  }
+  if (waitingCount > 0) {
+    message.warning(
+      t('rss.activated_waiting_count', {
+        count: waitingCount,
+        torrents: waitingTorrents,
+      })
+    );
+  }
+  if (successCount + waitingCount > 0) {
+    emit('activated', successCount + waitingCount);
   }
 
   if (failCount === 0) {

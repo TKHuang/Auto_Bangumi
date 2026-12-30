@@ -149,11 +149,13 @@ def answer_at_cloud(td, monkeypatch, answer: str) -> tuple[asyncio.Event, asynci
 
 
 PREPARATIONS = [("manual", "ensure"), ("manual", "listing"), ("rss", "ensure"), ("rss", "listing")]
+# A Download picks the row, and no filter drops a picked row.
+WITHDRAWING = [(*p, "disable") for p in PREPARATIONS] + [
+    (*p, "Show - 01") for p in PREPARATIONS if p[0] == "rss"]
 
 
 class TestRecoveryAsksTheOwnerBeforeItsFirstSend:
-    @pytest.mark.parametrize("change", ["disable", "Show - 01"], ids=["disable", "filter"])
-    @pytest.mark.parametrize("origin,preparation", PREPARATIONS)
+    @pytest.mark.parametrize("origin,preparation,change", WITHDRAWING)
     async def test_a_change_saved_after_a_failed_preparation_sends_nothing(self, scene, monkeypatch, origin,
                                                                            preparation, change):
         td, client = scene
@@ -170,6 +172,17 @@ class TestRecoveryAsksTheOwnerBeforeItsFirstSend:
         await rename_tick()
         await scheduled_refresh()
         assert sends(td) == [] and len(await td.attempts()) == 1
+
+    @pytest.mark.parametrize("preparation", ["ensure", "listing"])
+    async def test_a_filter_saved_after_a_download_does_not_drop_it(self, scene, monkeypatch, preparation):
+        td, client = scene
+        torrent, attempt = await unsent_attempt(td, client, monkeypatch, "manual", preparation)
+
+        await edit(client, torrent, "Show - 01")
+        await rename_tick()
+
+        assert [(a.id, a.state) for a in await td.attempts()] == [(attempt.id, AttemptState.DOWNLOADING)]
+        assert len(sends(td)) == len(td.drive.tasks) == 1
 
     @pytest.mark.parametrize("origin,preparation", PREPARATIONS)
     async def test_a_row_still_wanted_is_sent_by_the_same_attempt(self, scene, monkeypatch, origin, preparation):
@@ -192,7 +205,8 @@ class TestRecoveryAsksTheOwnerBeforeItsFirstSend:
         """The filter route answers 409 while the rename job runs, so a
         filter (or an exclusion) here is written in a queue turn of its own."""
         td, client = scene
-        torrent, attempt = await unsent_attempt(td, client, monkeypatch, "manual", preparation)
+        origin = "rss" if change == "filter" else "manual"  # a filter drops no picked row
+        torrent, attempt = await unsent_attempt(td, client, monkeypatch, origin, preparation)
         operation = "ensure_folder" if preparation == "ensure" else "walk"
         real = getattr(td.drive, operation)
         preparing, release = asyncio.Event(), asyncio.Event()

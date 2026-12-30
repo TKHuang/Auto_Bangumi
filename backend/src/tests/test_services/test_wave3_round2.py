@@ -24,7 +24,7 @@ from module.mikan.account_client import (
 )
 from module.mikan.parser import build_canonical_bangumi_url
 from module.repositories.mikan_command import MikanCommandRepository
-from module.services import download_submit, subscription
+from module.services import subscription
 from module.services.download_removal import finish_downloader_removals
 from module.services.mikan_errors import ServiceError
 from module.services.pending_resolve import resolve_with_mikan_url
@@ -292,71 +292,6 @@ async def test_n6_an_explicit_login_that_ends_after_a_logout_saves_nothing(site,
     assert err.value.code == LOGIN_REQUIRED
     assert account.snapshot().state == "logged_out"
     assert not account._store.path.exists()
-
-
-# ----------------------------- N7: a rollback delete holds the hash lock
-
-
-async def test_n7_a_rollback_delete_in_flight_keeps_the_task_another_card_submits_after_it(db_session, downloader):
-    h = "a" * 40
-    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
-    await _rule(db_session, 10, rss_id=1, hashes=(h,))
-    await _rule(db_session, 11, rss_id=1, mikan_id=99, hashes=())
-    held = {h}
-    started, finish = asyncio.Event(), asyncio.Event()
-
-    async def delete(hashes, *_a, **_k):
-        started.set()
-        await finish.wait()
-        held.difference_update(hashes)
-        return True
-
-    async def add(**_k):
-        held.add(h)
-        return True
-
-    downloader.torrents_delete.side_effect = delete
-    downloader.add_torrents.side_effect = add
-    cleanup = asyncio.create_task(download_submit.undo_submitted(db_session, downloader, [h], {10}))
-    await asyncio.wait_for(started.wait(), 2)
-
-    async def submit_for_11():
-        async with _other_session(db_session) as other:
-            torrent = Torrent(bangumi_id=11, rss_id=1, name="B", url="u", hash=h)
-            other.add(torrent)
-            await other.commit()
-            result = await download_submit.submit(other, downloader, "/b", [torrent])
-            await download_submit.mark_submitted(other, 11, result)
-            await other.commit()
-
-    other_submit = asyncio.create_task(submit_for_11())
-    await asyncio.sleep(0.05)
-    assert not downloader.add_torrents.await_count, "the submit waits for the rollback's delete"
-    finish.set()
-    await cleanup
-    await other_submit
-
-    assert h in held
-    row = (await _torrents_of(db_session, 11))[0]
-    assert row.downloaded
-
-
-async def test_n7_a_rollback_after_another_card_recorded_the_hash_keeps_its_task(db_session, downloader):
-    h = "a" * 40
-    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
-    await _rule(db_session, 10, rss_id=1, hashes=(h,))
-    await _rule(db_session, 11, rss_id=1, mikan_id=99, hashes=())
-    async with _other_session(db_session) as other:
-        torrent = Torrent(bangumi_id=11, rss_id=1, name="B", url="u", hash=h)
-        other.add(torrent)
-        await other.commit()
-        result = await download_submit.submit(other, downloader, "/b", [torrent])
-        await download_submit.mark_submitted(other, 11, result)
-        await other.commit()
-
-    await download_submit.undo_submitted(db_session, downloader, [h], {10})
-
-    downloader.torrents_delete.assert_not_awaited()
 
 
 # -------------------------- N9: waiting poster requests share one lock

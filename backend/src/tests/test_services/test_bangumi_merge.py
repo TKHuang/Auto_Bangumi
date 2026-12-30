@@ -252,12 +252,13 @@ async def test_undo_restores_the_loser_as_it_was_before_the_merge(db_session, wa
 
 
 async def _undo_then_refresh(db_session, *, held: bool | None):
-    """A winner row whose submit the downloader accepted (``held``) or never
-    got, with its record write lost: undo it, then let the loser's refresh
-    reach the row. Winner and loser save into different folders."""
+    """A row the winner sent with no answer: the downloader got it (``held``)
+    or did not. Undo, then let the loser's refresh run. Winner and loser save
+    into different folders."""
     from unittest.mock import AsyncMock
 
-    from module.scheduler.jobs.rss_refresh import _submit_one
+    from module.repositories.torrent import TorrentRepository
+    from module.scheduler.jobs.rss_refresh import _trigger_downloads
 
     _, winner, loser = await _seed(db_session)
     winner.path_override = "/p/Winner"
@@ -268,16 +269,20 @@ async def _undo_then_refresh(db_session, *, held: bool | None):
     history = await svc.merge(
         winner_id=winner.id, loser_id=loser.id, merge_reason="t", merged_by="t",
     )
+    if held is not False:
+        await TorrentRepository(db_session).mark_sending([torrent.id], "/p/Winner")
     await svc.undo(history_id=history.id, undone_by="test")
     await db_session.commit()
 
     downloader = AsyncMock()
     if held is None:
-        downloader.held_hashes.side_effect = RuntimeError("PikPak throttled")
+        downloader.held_hashes.side_effect = RuntimeError("qBittorrent is off")
     else:
-        downloader.held_hashes.return_value = {"h1"} if held else set()
+        downloader.held_hashes.side_effect = (
+            lambda _hashes: {"h1"} if held or downloader.add_torrents.await_count else set()
+        )
     downloader.add_torrents.return_value = True
-    await _submit_one(db_session, downloader, torrent.id, loser.id)
+    await _trigger_downloads(db_session, downloader)
 
     await db_session.refresh(torrent)
     added_to = [c.kwargs["save_path"] for c in downloader.add_torrents.await_args_list]
@@ -286,9 +291,8 @@ async def _undo_then_refresh(db_session, *, held: bool | None):
 
 @pytest.mark.integration
 async def test_refresh_after_undo_records_the_folder_a_held_task_is_in(db_session):
-    """The winner's refresh submitted the row and its record write failed
-    (database is locked); the task is in the winner's folder. After the undo,
-    the loser's refresh records that folder instead of submitting again."""
+    """The winner's send got no answer; the task is in the winner's folder.
+    After the undo, the refresh records that folder and sends nothing."""
     assert await _undo_then_refresh(db_session, held=True) == ((True, "/p/Winner"), [])
 
 

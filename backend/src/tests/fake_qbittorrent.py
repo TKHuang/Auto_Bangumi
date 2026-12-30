@@ -91,6 +91,13 @@ def make_torrent(files: Files, root: str | None = None) -> tuple[bytes, str]:
 def _clean(folder: str) -> str:
     return "/" + "/".join(part for part in folder.split("/") if part)
 
+def holds_what_it_takes(downloader) -> None:
+    """A mocked downloader that, once it took an add, holds every hash it is
+    asked about: for a test whose torrents all go in one send."""
+    downloader.held_hashes.side_effect = (
+        lambda hashes: set(hashes) if downloader.add_torrents.await_count else set()
+    )
+
 
 @dataclass
 class _Torrent:

@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.fake_qbittorrent import holds_what_it_takes
 from tests.test_e2e.conftest import (
     add_non_aggregate_rss,
     get_all_bangumi,
@@ -18,6 +19,7 @@ class TestTorrentStatus:
     def test_with_online_match(self, authed_client):
         """Torrents in DB report status based on downloader state."""
         client, mock_dl, token = authed_client
+        holds_what_it_takes(mock_dl)
         add_non_aggregate_rss(client)
 
         bangumis = get_all_bangumi(client).json()
@@ -36,6 +38,7 @@ class TestTorrentStatus:
     def test_missing_in_downloader(self, authed_client):
         """Torrents in DB but not in downloader show status='missing'."""
         client, mock_dl, token = authed_client
+        holds_what_it_takes(mock_dl)
         add_non_aggregate_rss(client)
 
         bangumis = get_all_bangumi(client).json()

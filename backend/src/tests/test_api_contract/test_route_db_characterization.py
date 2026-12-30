@@ -16,6 +16,7 @@ from sqlalchemy import select, update
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
+from tests.fake_qbittorrent import holds_what_it_takes
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,6 +53,7 @@ class TestRedownloadTorrent:
         await _seed(db_session)
         downloader = AsyncMock()
         downloader.add_torrents.return_value = True
+        holds_what_it_takes(downloader)
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
@@ -61,7 +63,9 @@ class TestRedownloadTorrent:
             '{"msg_en":"Successfully re-added [G] Old Show - 01.mkv to downloader.",'
             '"msg_zh":"成功将 [G] Old Show - 01.mkv 重新添加到下载器。"}'
         )
-        assert [c[0] for c in downloader.method_calls] == ["held_hashes", "torrents_delete", "add_torrents"]
+        # What the removal deletes, what is there before the add, and after.
+        assert [c[0] for c in downloader.method_calls] == [
+            "held_hashes", "torrents_delete", "held_hashes", "add_torrents", "held_hashes"]
         assert downloader.torrents_delete.await_args.args[0] == ["aaa"]
         assert downloader.add_torrents.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
         db_session.expire_all()
@@ -244,7 +248,7 @@ class TestUpdateRule:
         downloader = AsyncMock()
         downloader.torrents_delete.return_value = True
         downloader.add_torrents.return_value = True
-        downloader.held_hashes.return_value = set()
+        holds_what_it_takes(downloader)
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
@@ -322,6 +326,7 @@ class TestAddRss:
 
         downloader = AsyncMock()
         downloader.add_torrents.return_value = True
+        holds_what_it_takes(downloader)
         feed = [{"name": "Feed Show - 01 [1080p]", "url": "https://example.com/1", "hash": "h1"}]
         response = await self._add(db_session, self._candidate(""), downloader, feed)
 

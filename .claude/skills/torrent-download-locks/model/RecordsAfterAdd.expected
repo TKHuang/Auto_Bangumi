@@ -1,0 +1,5 @@
+# The code before: the row named its folder only after the add. A crash in
+# between, then an undo of the merge, left a task in the winner's folder that
+# AutoBangumi looked for in the loser's.
+TypeOK pass
+TaskRecordedWhereItIs fail
