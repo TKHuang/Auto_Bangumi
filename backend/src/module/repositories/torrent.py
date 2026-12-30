@@ -746,22 +746,31 @@ class TorrentRepository:
     async def get_hashes_owned_elsewhere(
         self, hashes: list[str], owner_ids: set[int]
     ) -> set[str]:
-        """Hashes that a bangumi outside ``owner_ids`` also owns.
+        """Of these hashes those a bangumi outside ``owner_ids`` has too: it
+        downloaded or sent the torrent, or the next send takes it for that
+        one. One whose filter rejects it, or that is off or waits for review,
+        only lists it: kept for that one, the torrent would be nobody's.
 
         One info-hash can have a row under two bangumi (unique key is
         (hash, bangumi_id)). They share one downloader task and its files.
         """
+        from module.domain.models.bangumi import Bangumi
         normalized = self._norm_list(hashes)
         if not normalized:
             return set()
-        stmt = select(Torrent.hash).where(
-            Torrent.hash.in_(normalized),
-            Torrent.bangumi_id.is_not(None),
-            Torrent.bangumi_id.not_in(owner_ids),
-            Torrent.state != TorrentState.EXCLUDED,
-        )
-        result = await self.session.execute(stmt)
-        return set(result.scalars().all())
+        has = or_(Torrent.downloaded.is_(True), Torrent.state == TorrentState.DOWNLOADING)
+        rows = await self.session.execute(
+            select(Torrent.hash, Torrent.name, Torrent.picked, Bangumi.filter, has.label("has"))
+            .outerjoin(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .where(
+                Torrent.hash.in_(normalized),
+                Torrent.bangumi_id.is_not(None),
+                Torrent.bangumi_id.not_in(owner_ids),
+                Torrent.state != TorrentState.EXCLUDED,
+                or_(has, and_(self._waits_to_be_sent(), self._subscribable(Bangumi))),
+            ))
+        return {row.hash for row in rows
+                if row.has or row.picked or not excludes_by_filter(row.name, row.filter)}
 
     async def get_hashes_downloaded_by(
         self, hashes: list[str], owner_ids: set[int]

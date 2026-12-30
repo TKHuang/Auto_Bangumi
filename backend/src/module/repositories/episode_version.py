@@ -616,19 +616,6 @@ class EpisodeVersionRepository:
             .where(SlotMember.id == member_id).execution_options(populate_existing=True))
         return result.scalar_one_or_none()
 
-    async def others_have(self, member_id: int) -> bool:
-        """Another card has the torrent of this member too: they share one
-        download and its files."""
-        other = aliased(Torrent)
-        result = await self.session.execute(
-            select(other.id)
-            .join(Torrent, Torrent.hash == other.hash)
-            .join(SlotMember, SlotMember.torrent_id == Torrent.id)
-            .where(SlotMember.id == member_id, other.id != Torrent.id, other.bangumi_id.is_not(None),
-                   other.state != TorrentState.EXCLUDED)
-            .limit(1))
-        return result.first() is not None
-
     async def slot_keys(self, torrent_ids: Collection[int], series_id: int, season: int) -> dict[int, str]:
         """The episode of each torrent that is a release of one of this
         season. One in several, as older programs left some, is absent."""

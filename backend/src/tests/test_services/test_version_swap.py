@@ -571,24 +571,29 @@ async def test_a_file_named_with_an_older_offset_is_read_by_its_groups_name(worl
     assert world.cloud.live(SEASON)["Show S01E08.mp4"].torrent_hash == V2_HASH
 
 
-async def test_a_torrent_another_card_has_too_is_never_removed(world):
+@pytest.mark.parametrize("has", [True, False], ids=["downloaded it", "only lists it"])
+async def test_a_torrent_another_card_has_too_is_never_removed(world, has):
     """P15: qBittorrent holds one torrent for both cards; the other one's
-    episode went with it."""
+    episode went with it. A card whose filter rejects it has no episode of it."""
     other = Series(canonical_title="Other", normalized_title="other", season=1, root_path="Bangumi/Other")
     world.session.add(other)
     await world.session.flush()
-    card = Bangumi(series_id=other.id, group_name="Group")
+    card = Bangumi(series_id=other.id, group_name="Group", filter="" if has else ".")
     world.session.add(card)
     await world.session.flush()
-    world.session.add(Torrent(bangumi_id=card.id, name=V1_NAME, hash=V1_HASH, url="u", downloaded=True))
+    world.session.add(Torrent(bangumi_id=card.id, name=V1_NAME, hash=V1_HASH, url="u", downloaded=has))
     await world.session.commit()
     swap_id = await world.start("v2")
 
     await world.service().drive(swap_id)
 
     swap = await world.swap(swap_id)
-    assert (swap.step, swap.error_code) == (SwapStep.FAILED, SwapError.RETIRE_REFUSED)
-    assert world.cloud.retired == []
+    if has:
+        assert (swap.step, swap.error_code) == (SwapStep.FAILED, SwapError.RETIRE_REFUSED)
+        assert world.cloud.retired == []
+    else:
+        assert swap.step == SwapStep.DONE
+        assert ("f1", "Show S01E06.mp4") in world.cloud.retired
 
 
 async def test_an_edit_between_the_check_and_the_write_leaves_the_swap_requested(world):

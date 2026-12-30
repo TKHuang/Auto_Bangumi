@@ -800,14 +800,14 @@ class VersionSwapService:
                         ctx, SwapError.RETIRE_REFUSED,
                         f"{target.name} is not the download of the release it replaces",
                     )
-                if await self.repo.others_have(ctx.from_member_id):
+                if await self._another_card_has(ctx):
                     return await self._fail(
                         ctx, SwapError.RETIRE_REFUSED, f"another card has the torrent of {target.name} too")
                 if blind:
                     return await self._fail(ctx, SwapError.CANNOT_SEE_DISK, _BLIND)
             else:
                 gone, target = await self._old_without_a_file(ctx)
-                if target is None or await self.repo.others_have(ctx.from_member_id):
+                if target is None or await self._another_card_has(ctx):
                     return await self._leave_before_retire(
                         ctx, SwapStep.OLD_RETIRED, old_is_gone=gone, deadline_at=limit) is not False
             action = self.policy.retire_action
@@ -846,6 +846,12 @@ class VersionSwapService:
         code = SwapError.UNSUPPORTED if outcome == RetireOutcome.UNSUPPORTED else SwapError.RETIRE_REFUSED
         # An answer to the first try says that nothing was touched.
         return await fail(ctx, code, f"retire_file answered {outcome.value}")
+
+    async def _another_card_has(self, ctx: _SwapSnapshot) -> bool:
+        """The replaced release is one download with another card's."""
+        row = await self.session.get(Torrent, ctx.from_torrent_id) if ctx.from_torrent_id is not None else None
+        return row is not None and row.hash is not None and bool(
+            await TorrentRepository(self.session).get_hashes_owned_elsewhere([row.hash], {row.bangumi_id}))
 
     async def _old_without_a_file(self, ctx: _SwapSnapshot) -> tuple[bool, Optional[FileIdentity]]:
         """The folder shows no file of the replaced release under the official

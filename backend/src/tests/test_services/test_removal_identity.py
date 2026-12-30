@@ -528,6 +528,32 @@ class TestWhatTheAnswerSays:
 
         assert REMOVED not in answer.msg_en and "nother card" in answer.msg_en and "另一张卡片" in answer.msg_zh
 
+    @pytest.mark.parametrize("why", ["filter", "disabled", "in review"])
+    async def test_one_another_card_lists_and_never_downloads_goes(self, desk, why):
+        """Kept for that card, no page showed it and nothing took it away."""
+        card, other = await desk.show(1), await desk.show(title="Other")
+        (mine,) = await desk.rows(Torrent)
+        await desk.add(Torrent(bangumi_id=other, name=mine.name, url=mine.url, hash=mine.hash))
+        changed = {"filter": {"filter": "Show"}, "disabled": {"active": False}, "in review": {"pending_review": True}}
+        async with desk.sessions() as session, serialized(session):
+            await session.execute(update(Bangumi).where(Bangumi.id == other).values(**changed[why]))
+            await session.commit()
+
+        answer = await desk.act("delete_rule", card)
+
+        assert REMOVED in answer.msg_en and "nother card" not in answer.msg_en
+        assert desk.client.torrents == {} and desk.files() == []
+
+    async def test_one_another_card_downloads_next_stays(self, desk):
+        card, other = await desk.show(1), await desk.show(title="Other")
+        (mine,) = await desk.rows(Torrent)
+        theirs = await desk.add(Torrent(bangumi_id=other, name=mine.name, url=mine.url, hash=mine.hash))
+
+        answer = await desk.act("delete_rule", card)
+        assert "nother card" in answer.msg_en and set(desk.client.torrents) == {mine.hash}
+        await desk.refresh()
+        assert (await desk.one(Torrent, Torrent.id == theirs)).downloaded
+
     async def test_keep_current_of_one_that_may_still_arrive(self, desk):
         card = await desk.show(1)
         rival = desk.row(card, 1, group="Other")
