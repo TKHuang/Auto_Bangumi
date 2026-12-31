@@ -87,6 +87,20 @@ async def the_owners(rig, card: int, name=NAME.format(ep=1), *, folder=MINE, cat
     return torrent
 
 
+async def test_one_that_was_never_named_is_told_gone_too(rig):
+    """The owner removes the torrent of their own that stood for the episode
+    and presses "Retry rename": the row waited for ever, on no page."""
+    [card] = await rig.show()
+    mine = await the_owners(rig, card)
+    await ticks(rig)
+    assert await not_renamed(rig) == {mine: ("conflict", "owners")}
+    rig.client.torrents_delete(True, [(await rig.torrent(mine)).hash])
+
+    await press_retry(rig, mine)
+    await ticks(rig)
+    assert await not_renamed(rig) == {mine: ("conflict", "not_held")}
+
+
 async def untouched(rig, torrent: int, name=f"{NAME.format(ep=1)}.mkv", folder=MINE) -> None:
     there = await held(rig, torrent)
     assert (there.folder, there.names) == (folder, [name])

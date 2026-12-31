@@ -1,7 +1,7 @@
 """Migration 0027: what a decision still owes outside is kept. Up changes no
-row but a ``conflict`` nobody is asked about and a folder cleanup that was
-given up, and freezes a step's scope with
-its plan; down refuses while anything is owed, and otherwise puts 0026 back."""
+row but a ``conflict`` nobody is asked about, a torrent the settle has to look
+at and a folder cleanup that was given up, and freezes a step's scope with its
+plan; down refuses while anything is owed, and otherwise puts 0026 back."""
 
 from __future__ import annotations
 
@@ -16,7 +16,10 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.fake_qbittorrent import FakeClient
+from tests.show_rig import LIBRARY, rig_on
 from tests.test_migrations.test_0020_file_ledger import (
     BACKEND_DIR,
     _alembic,
@@ -31,7 +34,7 @@ from tests.test_migrations.test_0021_member_kept_current import _tables, _versio
 
 BEFORE = "0026_jellyfin_titles"
 HEAD = "0027_owed_outside"
-ADDED = {"unwanted", "scope", "picked", "read_owed", "moving_to"}
+ADDED = {"unwanted", "scope", "picked", "read_owed", "moving_to", "held"}
 DROPPED = {"old_subtitles_retired"}
 
 
@@ -143,8 +146,9 @@ def test_0027_lets_no_release_stand_by_that_an_episode_may_still_need(tmp_path, 
         card = _insert(con, "bangumi", series_id=show)
         ours, theirs = (
             _insert(con, "torrent", bangumi_id=card, name=f"Show - 0{n}", hash=str(n) * 40, downloaded=1,
-                    rename_status=status, rename_conflict_target=target)
-            for n, status, target in ((1, "conflict", "Show S01E02.mkv"), (2, "done", None)))
+                    rename_status=status, rename_conflict_target=target, renamed_at=named)
+            for n, status, target, named in (
+                (1, "conflict", "Show S01E02.mkv", None), (2, "done", None, "2026-01-01 00:00:00")))
         for n, used in ((1, {"in use there": ours, "another in use there": theirs}.get(second)), (2, theirs)):
             slot = _insert(con, "episode_slot", series_id=show, season=1, episode_key=f"E0{n}",
                            official_name=f"Show S01E0{n}")
@@ -160,6 +164,76 @@ def test_0027_lets_no_release_stand_by_that_an_episode_may_still_need(tmp_path, 
         rows = dict(con.execute("SELECT id, rename_status || coalesce(' ' || rename_conflict_target, '')"
                                 " FROM torrent").fetchall())
     assert rows == {ours: "conflict Show S01E02.mkv" if told == "conflict" else "standby", theirs: "done"}
+
+
+def _with_a_release(tmp_path: Path, info_hash: str, status: str, version: str, *, named: bool = False,
+                    other: str | None = None) -> tuple[Path, int]:
+    """A database of 0026 with one release and its version, and what a card of
+    another show says of the same torrent."""
+    (tmp_path / "data").mkdir()
+    db = tmp_path / "data" / "bangumi.db"
+    _alembic(tmp_path, "upgrade", BEFORE)
+
+    def release(con, title: str, state: str, status: str, version: str | None, named: bool) -> int:
+        show = _insert(con, "series", canonical_title=title, normalized_title=title.lower(), season=1,
+                       root_path=f"{LIBRARY}/{title}")
+        card = _insert(con, "bangumi", series_id=show, group_name="G", filter="", active=1)
+        torrent = _insert(con, "torrent", bangumi_id=card, name="[Group] Show - 06 [1080P]", hash=info_hash, url="u",
+                          downloaded=1, state=state, rename_status=status,
+                          rename_conflict_target=f"{title} S01E06.mkv" if status == "conflict" else None,
+                          renamed_at="2026-01-01 00:00:00" if named else None,
+                          renamed_file_count=1 if named else None, pikpak_cloud_path=f"{LIBRARY}/{title}/Season 1")
+        if version is not None:
+            slot = _insert(con, "episode_slot", series_id=show, season=1, episode_key="E06",
+                           official_name=f"{title} S01E06")
+            _insert(con, "slot_member", slot_id=slot, torrent_id=torrent, group_key="group", title_key="show",
+                    shape="single", file_path="", file_state=version)
+        return torrent
+
+    with closing(_connect(db)) as con, con:
+        torrent = release(con, "Show", "pending", status, version, named)
+        if other is not None:
+            release(con, "Else", "excluded" if other == "left out" else "pending", "done",
+                    {"has it": "ready", "deleted": "trashed"}.get(other), True)
+    return db, torrent
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status, version, named, other, told", [
+    ("done", "ready", True, None, ("done", None)),
+    ("done", "ready", False, None, ("pending", None)),
+    ("done", "trashed", True, None, ("pending", None)),
+    ("conflict", "trashed", False, None, ("pending", None)),
+    ("pending", "trashed", False, None, ("pending", None)),
+    ("done", "trashed", True, "has it", ("done", 0)),
+    ("conflict", "trashed", False, "has it", ("done", 0)),
+    ("done", "trashed", True, "left out", ("pending", None)),
+    ("done", "trashed", True, "deleted", ("pending", None)),
+])
+def test_0027_has_the_settle_look_at_what_0026_cannot_tell(tmp_path, status, version, named, other, told):
+    """0026 deleted releases and downloaded some of them again, and left on
+    each what it had said before."""
+    db, torrent = _with_a_release(tmp_path, "a" * 40, status, version, named=named, other=other)
+    _alembic(tmp_path, "upgrade", HEAD)
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute("SELECT rename_status, held, rename_conflict_target FROM torrent WHERE id = ?",
+                           (torrent,)).fetchone() == (*told, None)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("version", ["ready", "trashed"])
+@pytest.mark.parametrize("other", [None, "left out"])
+async def test_0027_names_what_was_downloaded_again_before_it(tmp_path, monkeypatch, version, other):
+    client, folder = FakeClient("5.1.4"), f"{LIBRARY}/Show/Season 1"
+    info_hash = client.serve("u", [("[Group] Show - 06 [1080P].mkv", b"1" * 1000)])
+    client.hold("u", folder)
+    db, torrent = _with_a_release(tmp_path, info_hash, "done", version, other=other)
+    _alembic(tmp_path, "upgrade", HEAD)
+    async with rig_on(create_async_engine(f"sqlite+aiosqlite:///{db}"), client, monkeypatch) as rig:
+        for _ in range(4):
+            await rig.tick()
+        assert list(client.disk) == [f"{folder}/Show S01E06.mkv"]
+        assert (await rig.torrent(torrent)).held
 
 
 @pytest.mark.integration

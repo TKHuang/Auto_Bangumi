@@ -154,6 +154,8 @@ async def backfill_episode_slots(
             report.skipped["path_override"] += 1
         elif not torrent.name:
             report.skipped["no_name"] += 1
+        elif torrent.was_put_away:
+            report.skipped["put_away"] += 1
         else:
             key, entry, skip = _entry(parser, torrent, bangumi, rename_method)
             if skip:

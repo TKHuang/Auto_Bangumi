@@ -162,6 +162,14 @@ class Torrent(Base, TimestampMixin, VersionMixin):
         server_default=TorrentState.PENDING.value,
     )
     downloaded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    held: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    """Whether qBittorrent has the torrent for this row: True since it was
+    seen there; False once a decision says that it is not this row's; NULL
+    while nobody looked. One a decision took away (another release replaced it,
+    or was kept over it: ``was_put_away``) says ``downloaded`` still, so that
+    nothing sends it again, and nothing settles, counts or hands it over until
+    it is downloaded again. One that only waits says False when the card that
+    had the torrent went and left it to the owner, until its own card is on."""
     picked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("0")
     )
@@ -195,6 +203,11 @@ class Torrent(Base, TimestampMixin, VersionMixin):
     @validates("hash")
     def _normalize_hash(self, _key: str, value: Optional[str]) -> Optional[str]:
         return normalize_hash(value)
+
+    @property
+    def was_put_away(self) -> bool:
+        """A decision took its torrent away (``held``)."""
+        return self.downloaded and self.held is False
 
     @property
     def was_named(self) -> bool:

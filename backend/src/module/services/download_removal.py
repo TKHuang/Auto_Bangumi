@@ -238,11 +238,12 @@ async def decide_removal(
             _, _, members = await _decide_downloader(
                 session, [t for t in torrents if t.state is TorrentState.DOWNLOADING and not t.downloaded], card_ids)
             await _files_go(session, members)
+            await TorrentRepository(session).leave_to_the_owner([t for t in torrents if _is_there(t)], card_ids)
         return NOTHING
     if ledger_enabled(settings):
         owed, taken, members = await _decide_ledger(session, [t.id for t in torrents], [t.id for t in shown])
     else:
-        gone = await TorrentRepository(session).take_collected(await _there(session, shown))
+        gone = await TorrentRepository(session).take_collected([t.id for t in shown if _is_there(t)])
         owed, taken, members = await _decide_downloader(session, [t for t in shown if t.id not in gone], card_ids)
     if queue_again:
         repo = TorrentRepository(session)
@@ -279,8 +280,7 @@ async def count_removal(session: AsyncSession, torrents: Sequence[Torrent], card
     shown = [t for t in torrents if not TorrentRepository.is_excluded(t)]
     if not ledger_enabled(settings):
         mine, _ = await _downloader_share(session, shown, card_ids)
-        gone = await TorrentRepository(session).put_away_among([t.id for t in mine])
-        return len({t.hash for t in mine if t.id not in gone})
+        return len({t.hash for t in mine})
     live, _, of, _ = await _ledger_share(session, [t.id for t in torrents], [t.id for t in shown])
     return len({a.torrent_id for a in live if not surely_unsent(a)} | (of & {t.id for t in shown}))
 
@@ -346,17 +346,16 @@ async def _decide_downloader(
     return Owed(hashes=tuple(dict.fromkeys(t.hash for t in mine)), other_cards=len(shared)), taken, members
 
 
-async def _there(session: AsyncSession, torrents: Sequence[Torrent]) -> set[int]:
-    """With qBittorrent: of these rows those that have their torrent there. One
-    on its way may never come, and one whose release was put away only says
-    that nothing sends it again."""
-    return {t.id for t in torrents if t.downloaded} - await TorrentRepository(session).put_away_among(
-        [t.id for t in torrents])
+def _is_there(torrent: Torrent) -> bool:
+    """With qBittorrent: this row has its torrent there. One on its way may
+    never come, and one whose release was put away only says that nothing
+    sends it again."""
+    return torrent.downloaded and torrent.held is not False
 
 
 def _was_sent(torrent: Torrent) -> bool:
     """With qBittorrent: it is there or on its way, for this row."""
-    return torrent.downloaded or torrent.state is TorrentState.DOWNLOADING
+    return _is_there(torrent) or torrent.state is TorrentState.DOWNLOADING
 
 
 async def _downloader_share(
@@ -365,13 +364,14 @@ async def _downloader_share(
     """Of these torrents those that go with qBittorrent, and the hashes that
     stay because a card outside ``card_ids`` has them too. One that is not
     there for its card, and that a collect of a show not saved sent or has, is
-    not the card's to take."""
+    not the card's to take. Nor is one it put away, or that a card which went
+    left to the owner (``Torrent.held``)."""
     repo = TorrentRepository(session)
-    known = [t for t in torrents if t.hash]
+    known = [t for t in torrents if t.hash and t.held is not False]
     shared = await repo.get_hashes_owned_elsewhere([t.hash for t in known], set(card_ids))
-    there = await _there(session, known)
-    collected = await repo.get_hashes_collected([t.hash for t in known if t.id not in there], [t.id for t in known])
-    return [t for t in known if t.hash not in shared and (t.id in there or t.hash not in collected)], shared
+    collected = await repo.get_hashes_collected(
+        [t.hash for t in known if not _is_there(t)], [t.id for t in known])
+    return [t for t in known if t.hash not in shared and (_is_there(t) or t.hash not in collected)], shared
 
 
 async def _owe(session: AsyncSession, torrents: Sequence[Torrent]) -> None:

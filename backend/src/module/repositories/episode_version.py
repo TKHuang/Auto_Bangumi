@@ -5,7 +5,7 @@ change only at the slot version the caller read, and a swap moves only from
 the step the caller saw. A False return means someone else changed it first.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import NamedTuple, Optional
@@ -853,12 +853,29 @@ class EpisodeVersionRepository:
                         updated_at=datetime.now(timezone.utc))
                 .execution_options(synchronize_session=False))
 
-    async def leave_slots(self, torrent_ids: Collection[int]) -> None:
+    async def gone_versions(self, torrent_ids: Collection[int]) -> list[tuple[SlotMember, EpisodeSlot]]:
+        """The versions of those of these torrents that have no file in any
+        episode, with the episode each is of. Where an older program left one
+        in two and they disagree, only a look can tell."""
+        found: list[tuple[SlotMember, EpisodeSlot]] = []
+        other = aliased(SlotMember)
+        there = select(other.id).where(
+            other.torrent_id == SlotMember.torrent_id, other.file_state.not_in(GONE_FILE_STATES)).exists()
+        for chunk in in_chunks(torrent_ids):
+            rows = await self.session.execute(
+                select(SlotMember, EpisodeSlot).join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+                .where(SlotMember.torrent_id.in_(chunk), ~there)
+                .order_by(SlotMember.id).execution_options(populate_existing=True))
+            found.extend((member, slot) for member, slot in rows)
+        return found
+
+    async def leave_slots(self, torrent_ids: Collection[int], into: Optional[Mapping[int, int]] = None) -> None:
         """These torrents are of another show, or count their episodes
-        another way: they leave the episodes they were releases of."""
+        another way: they leave the episodes they were releases of. ``into``:
+        by its ID the slot a version goes to instead."""
         for chunk in in_chunks(torrent_ids):
             await self._take_out(list((await self.session.execute(
-                select(SlotMember.id).where(SlotMember.torrent_id.in_(chunk)))).scalars()))
+                select(SlotMember.id).where(SlotMember.torrent_id.in_(chunk)))).scalars()), into)
 
     async def seated_slots(self, series_id: int) -> list[SeatedSlot]:
         """The slots of a show with the releases in each; none for a show
@@ -938,13 +955,21 @@ class EpisodeVersionRepository:
             for slot in after if slot.place != old[slot.slot_id].place])
         await self._withdraw_held_back([series_id])
 
-    async def _take_out(self, member_ids: list[int]) -> None:
-        """``_drop``, and each slot left without any member."""
+    async def _take_out(self, member_ids: list[int], into: Optional[Mapping[int, int]] = None) -> None:
+        """``_drop`` those that go to no other slot (``into``), and each slot
+        left without any member."""
         plain = {"synchronize_session": False}
+        into = into or {}
         for leaving in in_chunks(member_ids):
             slot_ids = set((await self.session.execute(
                 select(SlotMember.slot_id).where(SlotMember.id.in_(leaving)))).scalars())
-            await self._drop(leaving)
+            await self._unseat(leaving)
+            await self.delete_members([member for member in leaving if member not in into])
+            for member in filter(into.__contains__, leaving):
+                await self.session.execute(
+                    update(SlotMember).where(SlotMember.id == member)
+                    .values(slot_id=into[member], version=SlotMember.version + 1)
+                    .execution_options(synchronize_session="fetch"))
             has_release = select(SlotMember.id).where(SlotMember.slot_id == EpisodeSlot.id).exists()
             empty = list((await self.session.execute(
                 select(EpisodeSlot.id).where(EpisodeSlot.id.in_(slot_ids), ~has_release))).scalars())
@@ -955,18 +980,22 @@ class EpisodeVersionRepository:
 
     async def _drop(self, member_ids: Collection[int]) -> None:
         """Delete members with the swaps to them; their slots stay."""
-        plain = {"synchronize_session": False}
         for leaving in in_chunks(member_ids):
-            for column in ("active_member_id", "lineage_member_id", "pinned_member_id"):
-                await self.session.execute(
-                    update(EpisodeSlot).where(getattr(EpisodeSlot, column).in_(leaving))
-                    .values(**{column: None}, version=EpisodeSlot.version + 1).execution_options(**plain))
-            await self.session.execute(
-                delete(VersionSwap).where(VersionSwap.to_member_id.in_(leaving)).execution_options(**plain))
-            await self.session.execute(
-                update(VersionSwap).where(VersionSwap.from_member_id.in_(leaving)).values(from_member_id=None)
-                .execution_options(**plain))
+            await self._unseat(leaving)
             await self.delete_members(leaving)
+
+    async def _unseat(self, member_ids: Collection[int]) -> None:
+        """No slot and no swap goes by these members any more."""
+        plain = {"synchronize_session": False}
+        for column in ("active_member_id", "lineage_member_id", "pinned_member_id"):
+            await self.session.execute(
+                update(EpisodeSlot).where(getattr(EpisodeSlot, column).in_(member_ids))
+                .values(**{column: None}, version=EpisodeSlot.version + 1).execution_options(**plain))
+        await self.session.execute(
+            delete(VersionSwap).where(VersionSwap.to_member_id.in_(member_ids)).execution_options(**plain))
+        await self.session.execute(
+            update(VersionSwap).where(VersionSwap.from_member_id.in_(member_ids)).values(from_member_id=None)
+            .execution_options(**plain))
 
     async def advance_swap(
         self, swap_id: int, expected_step: SwapStep, new_step: SwapStep, **values

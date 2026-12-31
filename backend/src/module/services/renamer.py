@@ -151,6 +151,11 @@ class _Row:
     hash: str
     name: str
     named_before: bool
+    was_there: bool
+    unseen: bool
+    """It says downloaded, and nobody looked for it."""
+    deleted: bool
+    """An older program deleted its file (``deleted_before``)."""
     status: RenameStatus
     error: Optional[str]
     folder: Optional[str]
@@ -209,6 +214,8 @@ class _Result:
     """How many videos have their name, for one in place."""
     in_place: bool = False
     """Its videos are where the rule says, under their names."""
+    held: bool = True
+    """``Torrent.held``, once the downloader was asked for it."""
 
     @property
     def lost(self) -> bool:
@@ -217,6 +224,8 @@ class _Result:
 
 
 _STANDS_BY = _Result(RenameStatus.STANDBY)
+_PUT_AWAY = _Result(RenameStatus.DONE, held=False)
+"""An older program deleted it, and it did not come back."""
 _COMES = _Result(RenameStatus.PENDING)
 """It downloads, or again: what was said of it before may be over."""
 
@@ -245,6 +254,8 @@ class _Step:
     results: dict[str, _Result] = field(default_factory=dict)
     """By info-hash; a torrent without one stays as it is, ``pending``."""
     there: set[str] = field(default_factory=set)
+    absent: set[str] = field(default_factory=set)
+    """The torrents the downloader does not have, or has as the owner's own."""
     plans: dict[int, VersionPlan] = field(default_factory=dict)
 
     def lost(self, unit: _Unit) -> bool:
@@ -299,14 +310,17 @@ class RenamerService:
         others to go on."""
         async with serialized(self.session):
             await self.torrents.release_shared()
+            await self.torrents.on_again()
             due = await self.torrents.to_settle()
+            deleted = await self.torrents.deleted_before([row.torrent.id for row in due])
             await self.session.commit()
         for info_hash in _original_names.keys() - {row.torrent.hash for row in due}:
             del _original_names[info_hash]
         if not due:
             return
         held = await downloader.held_hashes(sorted({row.torrent.hash for row in due}))
-        shows = {row.series_id for row in due if row.torrent.hash in held or _was_there(row.torrent)}
+        shows = {row.series_id for row in due
+                 if row.torrent.hash in held or row.torrent.id in deleted or _was_there(row.torrent)}
         for series_id in sorted(shows):
             try:
                 await self.settle_series(downloader, series_id)
@@ -351,10 +365,12 @@ class RenamerService:
             release: title_in(name, (cards[0].season, known[release]))
             for release, name in (await self.slots.names_taken_over(releases)).items() if release in known
         }
+        deleted = await self.torrents.deleted_before([t.id for t in due])
         rows: dict[str, list[_Row]] = defaultdict(list)
         shared: list[_Row] = []
         for t in due:
-            row = _Row(t.id, t.bangumi_id, t.hash, t.name or "", t.was_named,
+            row = _Row(t.id, t.bangumi_id, t.hash, t.name or "", t.was_named and t.id not in deleted, _was_there(t),
+                       t.downloaded and t.held is None, t.id in deleted,
                        RenameStatus(t.rename_status), t.rename_error, t.pikpak_cloud_path, t.moving_to)
             settler = settlers[t.hash]
             own = settler.series_id == series_id and by_id[settler.torrent.bangumi_id].like(by_id[t.bangumi_id])
@@ -403,6 +419,7 @@ class RenamerService:
         folders = await self._survey(downloader, wanted, held)
         for unit in wanted.units:
             if unit.hash not in held or not held[unit.hash].ours:
+                step.absent.add(unit.hash)
                 _judge_absent(unit, folders, step, owners=unit.hash in held)
         names = await self._names(downloader, folders)
         if any(names.values()):
@@ -720,7 +737,8 @@ class RenamerService:
                 continue
             result = step.results.get(unit.hash)
             for row in unit.rows:
-                values = _values(row, result, unit.card.folder if unit.hash in step.there else None)
+                values = _values(row, _PUT_AWAY if row.deleted and unit.hash in step.absent else result,
+                                 unit.card.folder if unit.hash in step.there else None)
                 if values and not await self.torrents.record_settled(row.id, row.card, row.hash, **values):
                     result = None
             if result is None:
@@ -737,7 +755,8 @@ class RenamerService:
                 await self.planner.record_unmanaged(plan, result.target)
         for row in wanted.shared:
             await self.torrents.record_settled(
-                row.id, row.card, row.hash, **_values(row, _told(RenameError.SHARED), None))
+                row.id, row.card, row.hash,
+                **_values(row, _PUT_AWAY if row.deleted else _told(RenameError.SHARED), None))
         await self.session.commit()
 
     async def _notify_holds(self, planned: PlanResult) -> None:
@@ -795,9 +814,9 @@ def _to_land(torrent: HeldTorrent) -> set[str]:
 
 
 def _was_there(torrent: Torrent) -> bool:
-    """The downloader had it once: its files got their names, or something
-    was in their way."""
-    return torrent.was_named or torrent.rename_status is RenameStatus.ERROR
+    """The downloader had it once: it was seen there, its files got their
+    names, or something was in their way."""
+    return torrent.was_named or bool(torrent.held) or torrent.rename_status is RenameStatus.ERROR
 
 
 def _judge_absent(unit: _Unit, folders: Mapping[str, _Folder], step: _Step, *, owners: bool) -> None:
@@ -805,8 +824,9 @@ def _judge_absent(unit: _Unit, folders: Mapping[str, _Folder], step: _Step, *, o
     (``owners``). One it never had may still be on its way there. The file of
     one named before is where it was: under the wanted name, or the downloader
     can neither move nor name it."""
-    named_before = any(row.named_before for row in unit.rows)
-    if not (named_before or owners or any(row.status is RenameStatus.ERROR for row in unit.rows)):
+    rows = [row for row in unit.rows if not row.deleted]
+    named_before = any(row.named_before for row in rows)
+    if not (named_before or rows and owners or any(row.was_there for row in rows)):
         return
     name = unit.official_name or name_unseen(unit.name, unit.card.rule)
     in_place = named_before and folders[unit.card.folder].has_video(name, (None, unit.hash))
@@ -879,6 +899,9 @@ def _values(row: _Row, result: Optional[_Result], folder: Optional[str]) -> dict
         values |= {"pikpak_cloud_path": folder, "moving_to": None}
     if result is None:
         return values
+    if row.unseen or result.in_place:
+        # A look found its download there, or gone from there.
+        values["held"] = result.held
     error = result.error.value if result.error is not None else None
     if (result.status, error) != (row.status, row.error):
         values |= {

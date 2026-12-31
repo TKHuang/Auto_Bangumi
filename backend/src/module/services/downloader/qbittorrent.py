@@ -158,8 +158,8 @@ sent one just before this one started."""
 _last_delete = time.monotonic()
 """When files were last sent to be deleted, by whomever, and were not seen
 going since. As for a rename, that may have been right before the start."""
-_known: frozenset[str] = frozenset()
-"""The torrents at the last look at all of them."""
+_known: frozenset[str] | None = None
+"""The torrents at the last look at all of them; None before the first."""
 
 
 async def _settled(landed: Callable[[], Awaitable[bool]]) -> bool:
@@ -577,7 +577,8 @@ class QBittorrentDownloader:
             # Not all of it is seen going, and what takes such a name before
             # the delete lands would go with it.
             await _deletes_landed()
-        _known -= set(going_too)
+        if _known is not None:
+            _known -= set(going_too)
         held_still = changed if went else changed | await self.held_hashes(going_too)
         there = await self._surely_on_disk(going | kept)
         return Deleted(frozenset(held_still), frozenset(shared), frozenset(kept if there is None else there))
@@ -609,11 +610,11 @@ class QBittorrentDownloader:
     async def _torrents(self) -> list[Any]:
         """All of them. One that is not there any more was deleted since the
         last look, by the owner or by a call that got no answer, and its files
-        may still be going."""
+        may still be going. The first look cannot tell."""
         global _known, _last_delete
         torrents: list[Any] = list(await _ask(self._client.torrents_info))
         now = frozenset(map(_hash, torrents))
-        if _known - now:
+        if _known is None or _known - now:
             _last_delete = max(_last_delete, time.monotonic())
         _known = now
         return torrents

@@ -28,6 +28,7 @@ from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import SlotMember
 from module.domain.models.owed import DownloaderAdd, DownloaderRemoval
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
@@ -37,6 +38,7 @@ from module.network.request_url import RequestURL
 from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs import rename, rss_refresh
 from module.services import rss_engine, torrent_manifest
+from module.services.bangumi_merge import merge_and_commit
 from module.services.download_removal import finish_removal, leave_out, remove_put_away
 from tests.fake_qbittorrent import make_torrent
 from tests.test_services import test_downloader_removal as removal
@@ -1243,6 +1245,39 @@ class TestACardTakesOverWhatWasCollectedWithoutIt:
         assert (await desk.act("delete_rule", (await desk.one(Bangumi)).id)).status
         await later(desk)
         assert set(desk.client.torrents) == {wanted.hash} and len(desk.files()) == 1
+
+    async def test_nor_does_it_come_to_the_card_that_card_is_merged_into(self, desk, site, api, monkeypatch):
+        """That it was put away was written on its episode alone, which the
+        merge takes it out of: the card took the collect and its file along."""
+        monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
+        loser, winner = await desk.show(1), await desk.show(title="Alias")
+        wanted = release(desk, 1, group="Other")
+        await desk.add(Torrent(bangumi_id=loser, name=wanted.name, url=wanted.url, hash=wanted.hash))
+        await desk.download()
+        held = await desk.one(SlotMember, SlotMember.hold_reason.is_not(None))
+        assert (await desk.keep_current(held.slot_id, held.id)).status_code == 200
+        await collect(desk, api, wanted, saved=False)
+        async with desk.sessions() as s:
+            await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+        await later(desk)
+
+        assert (await desk.act("delete_rule", winner)).status
+        await later(desk)
+        assert set(desk.client.torrents) == {wanted.hash}
+        assert [t.bangumi_id for t in await desk.rows(Torrent)] == [None]
+
+    async def test_the_card_knows_the_folder_the_collect_sent_it_to(self, desk, site, api):
+        """Either send may bring it. The card named its own folder alone, and
+        left the torrent as the owner's once it had no category."""
+        card_id = await desk.show(title="Elsewhere")
+        wanted = await self._asked_for_by_a_card(desk, api, link="https://example.test/works.torrent")
+        assert (await desk.act("disable_rule", card_id, False)).status
+        await collect(desk, api, wanted, saved=False)
+        desk.client.torrents[wanted.hash].category = ""
+
+        assert (await desk.act("delete_rule", card_id)).status
+        await later(desk)
+        assert desk.client.torrents == {}
 
     async def test_but_not_while_the_card_never_had_it(self, desk, site, api):
         """The card is off, so only the collect downloaded the release."""

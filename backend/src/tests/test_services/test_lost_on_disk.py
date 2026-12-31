@@ -9,22 +9,31 @@ import json
 from datetime import datetime
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from module.api.v1 import bangumi as bangumi_api
+from module.conf import settings
 from module.domain.episode_versions import HoldReason
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
+    EpisodeSlot,
     MemberFileState,
+    SlotMember,
     SwapStep,
     VersionSwap,
 )
+from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.torrent import TorrentRepository
 from module.services import bangumi_download, bangumi_rules, version_center
+from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.card_status import list_cards
+from module.services.download_removal import count_cards_downloads
+from module.services.downloader import qbittorrent
+from module.services.episode_backfill import backfill_episode_slots
 from module.services.shown import Shown
+from module.services.version_swap import VersionSwapService, version_policy
 from tests.show_rig import LIBRARY, NAME, Died
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -579,6 +588,22 @@ async def test_nor_when_the_file_goes_while_qbittorrent_is_asked_or_does_not_ans
 
 
 # qBittorrent before 5.0 cannot show what is on the disk
+
+
+async def test_a_name_whose_file_was_deleted_before_the_first_look_is_not_taken_at_once(rig, monkeypatch):
+    """AutoBangumi runs, and has not looked at qBittorrent yet when the owner
+    deletes a torrent: that it is not in the first list says nothing, and
+    before 5.0 qBittorrent cannot show that its file is still there."""
+    rig.client.version = "4.6.7"
+    [card] = await rig.show()
+    await rig.release(card, V1, label="v1")
+    old = rig.client.serve("old", [(OFFICIAL.rpartition("/")[2], b"old")])
+    rig.client.hold("old", f"{LIBRARY}/{SEASON}", category="Personal")
+    monkeypatch.setattr(qbittorrent, "_known", None)
+
+    rig.client.torrents_delete(True, [old])
+    await ticks(rig)
+    assert rig.disk() == {OFFICIAL: "v1"}
 
 
 async def test_before_5_0_a_switch_that_would_delete_says_why_it_does_not(rig):
@@ -1146,6 +1171,592 @@ async def test_a_file_that_is_gone_is_let_go_or_downloaded_again(rig):
     assert rig.disk() == {"New Show/Season 1/New Show S01E06.mkv": "v1"}
     assert await rig.status(v1) == DONE
     assert (await rig.slot(v1)).active_member_id == (await rig.member(v1)).id
+
+
+@pytest.mark.parametrize("told", ["still asked", "let go"])
+@pytest.mark.parametrize("edit, where", [
+    ({"official_title": "New Show"}, "New Show/Season 1/New Show S01E06.mkv"),
+    ({"offset": 1}, f"{SEASON}/Show S01E07.mkv"), ({"season": 2}, "Show/Season 2/Show S02E06.mkv"), (None, OFFICIAL),
+], ids=["title", "offset", "season", "rename again"])
+async def test_one_put_back_is_found_when_the_owner_asks_about_the_show_again(rig, edit, where, told):
+    """Nothing looked at it again but "Retry rename", which one the owner let
+    go of has not: the episode stayed missing with its file in the folder."""
+    card, v1 = await first_version(rig)
+    rig.put(f"{LIBRARY}/{SEASON}", "Other.mkv")
+    there = dict(rig.client.disk)
+    await rig.lose(v1)
+    await look_again(rig, card)
+    await ticks(rig)
+    assert await rig.status(v1) == LOST
+    if told == "let go":
+        async with rig.maker() as s:
+            assert (await version_center.let_go(s, v1)).status_code == 200
+
+    rig.client.disk |= there
+    if edit is None:
+        await look_again(rig, card)
+    else:
+        assert (await rig.edit(card, **edit)).status_code == 200
+    await ticks(rig)
+    assert await rig.status(v1) == DONE and rig.disk()[where] == "v1"
+    assert await not_renamed(rig) == {} and await counted(rig) == (1, 1)
+
+
+async def test_one_that_is_gone_is_not_asked_about_once_another_has_its_episode(rig):
+    card, v1 = await first_version(rig)
+    await rig.lose(v1)
+    other = await rig.release(card, OTHER, minutes=30, subgroup=2, label="other")
+    await ticks(rig)
+    assert await rig.status(v1) == LOST
+    async with rig.maker() as s:
+        assert (await version_center.let_go(s, v1)).status_code == 200
+
+    await rig.edit(card, official_title="New Show")
+    await ticks(rig)
+    assert rig.disk() == {"New Show/Season 1/New Show S01E06.mkv": "other"}
+    assert await not_renamed(rig) == {} and await rig.status(other) == DONE
+
+
+@pytest.mark.parametrize("undone", [False, True], ids=["merged", "and undone"])
+@pytest.mark.parametrize("twin", [False, True], ids=["of one card", "both cards list it"])
+async def test_a_replaced_release_stays_gone_through_a_merge(rig, twin, undone):
+    """That a switch deleted it was written on its episode alone, which a
+    merge of two shows takes it out of: it was looked for again, called lost,
+    and counted as an episode of its own."""
+    loser, v1 = await first_version(rig)
+    await rig.release(loser, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    assert rig.disk() == {OFFICIAL: "v2"}
+    [winner] = await rig.show("Final")
+    if twin:
+        gone = await rig.torrent(v1)
+        async with rig.maker() as s:
+            s.add(Torrent(bangumi_id=winner, name=gone.name, url="", hash=gone.hash, state=TorrentState.EXCLUDED))
+            await s.commit()
+    async with rig.maker() as s:
+        history = await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    if undone:
+        async with rig.maker() as s:
+            await undo_and_commit(s, history_id=history.id, undone_by="owner")
+        await ticks(rig)
+
+    assert rig.disk() == {OFFICIAL if undone else "Final/Season 1/Final S01E06.mkv": "v2"}
+    assert await not_renamed(rig) == {}
+    async with rig.maker() as s:
+        # The next start gives a release from before its episode a place in it.
+        await backfill_episode_slots(s, version_policy(settings.bangumi_manage), "advance")
+        await s.commit()
+        rows = (await s.execute(select(Torrent.held, SlotMember.file_state).outerjoin(
+            SlotMember, SlotMember.torrent_id == Torrent.id).where(Torrent.state != TorrentState.EXCLUDED))).all()
+    assert {state for held, state in rows if held is False} <= {None, MemberFileState.TRASHED}
+    async with rig.maker() as s:
+        assert sorted((c.completed_count, c.episode_count) for c in await list_cards(s)) == (
+            [(0, 0), (1, 1)] if undone else [(1, 1)])
+
+
+@pytest.mark.parametrize("since", ["gone", "downloaded again", "another card's", "the owner's own"])
+async def test_what_an_older_program_deleted_is_told_by_the_downloader(rig, since):
+    """It wrote that on the version alone, and left it there when the owner
+    downloaded the torrent again."""
+    card, v1 = await first_version(rig)
+    await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    async with rig.maker() as s:
+        await s.execute(update(Torrent).where(Torrent.id == v1).values(
+            held=None, rename_status="pending"))
+        await s.commit()
+    old = await rig.torrent(v1)
+    if since == "downloaded again":
+        rig.client.hold(old.url, f"{LIBRARY}/{SEASON}")
+    elif since == "another card's":
+        [other] = await rig.show("Else")
+        rig.client.hold(old.url, f"{LIBRARY}/Else/Season 1")
+        async with rig.maker() as s:
+            s.add(Torrent(bangumi_id=other, name=old.name, url=old.url, hash=old.hash, downloaded=True,
+                          pikpak_cloud_path=f"{LIBRARY}/Else/Season 1"))
+            await s.commit()
+    elif since == "the owner's own":
+        rig.client.hold(old.url, "/private/mine", category="Personal")
+
+    await rig.tick()
+    assert (await rig.torrent(v1)).held is (since == "downloaded again")
+    if since != "downloaded again":
+        assert await rig.status(v1) == DONE and await not_renamed(rig) == {}
+
+
+@pytest.mark.parametrize("why", ["its filter", "it waits for review"])
+async def test_a_torrent_a_card_never_had_is_not_told_gone(rig, why):
+    """Another card has it, and goes with its files."""
+    [a], [b] = await rig.show("Show"), await rig.show("Else")
+    v1 = await rig.torrent(await rig.release(a, V1, label="v1"))
+    async with rig.maker() as s:
+        await s.execute(update(Bangumi).where(Bangumi.id == b).values(
+            **{"filter": "1080"} if why == "its filter" else {"pending_review": True}))
+        s.add(Torrent(bangumi_id=b, name=v1.name, url=v1.url, hash=v1.hash))
+        await s.commit()
+    await ticks(rig)
+    async with rig.maker() as s:
+        shown = Shown(cards={a: (await rig.card(a)).version})
+        assert (await bangumi_rules.delete_rule(s, a, True, shown)).status_code == 200
+    await ticks(rig)
+    assert rig.client.torrents == {} and await not_renamed(rig) == {}
+
+
+async def _both_have(rig, card, torrent, **said) -> Torrent:
+    """Card ``card`` has this torrent of another card too."""
+    t = await rig.torrent(torrent)
+    async with rig.maker() as s:
+        twin = Torrent(**{"bangumi_id": card, "name": t.name, "url": t.url, "hash": t.hash, "downloaded": True,
+                          "pikpak_cloud_path": t.pikpak_cloud_path, "mikan_subgroup_id": 1,
+                          "created_at": t.created_at} | said)
+        s.add(twin)
+        await s.commit()
+    await ticks(rig)
+    return twin
+
+
+async def _merged(rig, winner: int, loser: int) -> int:
+    async with rig.maker() as s:
+        history = await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig, 8)
+    return history.id
+
+
+async def _undone(rig, history: int) -> tuple[dict[int, tuple[int, int]], list[tuple[int, str]]]:
+    """What the cards count after the undo, and what is downloaded again."""
+    async with rig.maker() as s:
+        await undo_and_commit(s, history_id=history, undone_by="owner")
+    await ticks(rig)
+    async with rig.maker() as s:
+        return ({card.id: (card.completed_count, card.episode_count) for card in await list_cards(s)},
+                [(t.bangumi_id, t.name) for t in await TorrentRepository(s).get_sendable()])
+
+
+@pytest.mark.parametrize("whose", ["winner", "loser"])
+async def test_an_undo_shows_which_card_has_the_episode_no_more(rig, whose):
+    """Both cards had v1; after the merge the v2 of one of them replaced it.
+    The other one has none, and downloads none unless the owner says so."""
+    [winner], [loser] = await rig.show("Show"), await rig.show("Alias")
+    v1 = await rig.release(winner, V1, label="v1")
+    await _both_have(rig, loser, v1)
+    if whose == "loser":
+        await rig.release(loser, V2, minutes=60, label="v2")
+    history = await _merged(rig, winner, loser)
+    if whose == "winner":
+        await rig.release(winner, V2, minutes=60, label="v2")
+        await ticks(rig, 8)
+    assert rig.disk() == {OFFICIAL: "v2"}
+
+    cards, again = await _undone(rig, history)
+    assert (cards, again) == ({winner: (int(whose == "winner"), 1), loser: (int(whose == "loser"), 1)}, [])
+    assert rig.disk() == {OFFICIAL if whose == "winner" else "Alias/Season 1/Alias S01E06.mkv": "v2"}
+    assert await not_renamed(rig) == {}
+
+
+async def test_an_undo_counts_the_episode_another_card_of_the_show_brought_since(rig):
+    [winner] = await rig.show("Show")
+    loser, other = await rig.show("Final", 1, "Group", "Other")
+    await _both_have(rig, loser, await rig.release(winner, V1))
+    history = await _merged(rig, winner, loser)
+    await rig.release(winner, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    await rig.release(other, OTHER, subgroup=2, minutes=120, label="other")
+    await ticks(rig)
+    cards, again = await _undone(rig, history)
+    assert again == [] and cards[winner] == cards[loser] == (1, 1)
+
+
+async def test_an_undo_leaves_a_release_the_winner_had_replaced_before_as_it_was(rig):
+    """The merge gave its row the download of the loser."""
+    [winner], [loser] = await rig.show("Show"), await rig.show("Final")
+    v1 = await rig.release(winner, V1, label="v1")
+    await ticks(rig)
+    await rig.release(winner, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    old, folder = await rig.torrent(v1), (await rig.card(loser)).save_path
+    assert old.held is False
+    rig.client.hold(old.url, folder)
+    await _both_have(rig, loser, v1, pikpak_cloud_path=folder)
+    cards, again = await _undone(rig, await _merged(rig, winner, loser))
+    assert (cards, again) == ({winner: (1, 1), loser: (1, 1)}, [])
+    now = await rig.torrent(v1)
+    assert (now.downloaded, now.held, await rig.status(v1)) == (True, False, DONE)
+
+
+async def _delete(rig, card: int, *, files: bool) -> None:
+    async with rig.maker() as s:
+        shown = Shown(cards={card: (await rig.card(card)).version})
+        assert (await bangumi_rules.delete_rule(s, card, files, shown)).status_code == 200
+    await ticks(rig)
+
+
+@pytest.mark.parametrize("why", ["its filter", "its files were deleted"])
+async def test_a_card_that_is_off_and_only_lists_a_torrent_takes_no_file_of_it_along(rig, why):
+    """The card that had it is deleted, and leaves its files."""
+    [card], [other] = await rig.show("Show"), await rig.show("Final")
+    v1 = await rig.release(card, V1, label="v1")
+    await ticks(rig)
+    if why == "its filter":
+        assert (await rig.edit(other, filter="1080")).status_code == 200
+        await _both_have(rig, other, v1, downloaded=False, pikpak_cloud_path=None)
+        async with rig.maker() as s:
+            shown = Shown(cards={other: (await rig.card(other)).version})
+            assert (await bangumi_rules.disable_rule(s, other, False, shown)).status_code == 200
+        left, takes = card, other
+    else:
+        await _both_have(rig, other, v1)
+        async with rig.maker() as s:
+            shown = Shown(cards={card: (await rig.card(card)).version})
+            assert (await bangumi_rules.disable_rule(s, card, True, shown)).status_code == 200
+        await ticks(rig)
+        left, takes = other, card
+    await _delete(rig, left, files=False)
+    async with rig.maker() as s:
+        assert await count_cards_downloads(s, [takes]) == 0
+    await _delete(rig, takes, files=True)
+    assert list(rig.disk().values()) == ["v1"]
+
+
+@pytest.mark.parametrize("found", ["whole", "its video lost", "its name taken"])
+async def test_a_card_that_is_on_again_takes_the_torrent_that_was_left_there(rig, found):
+    """It has the torrent from then on, whether its file gets a name or not,
+    and takes it along when it is deleted with its files."""
+    [card], [other] = await rig.show("Show"), await rig.show("Final")
+    v1 = await rig.release(card, V1, [f"{V1}.mkv", "notes.txt"], root="v1", label="v1")
+    await ticks(rig)
+    twin = await _both_have(rig, other, v1, downloaded=False, pikpak_cloud_path=None)
+    async with rig.maker() as s:
+        shown = Shown(cards={other: (await rig.card(other)).version})
+        assert (await bangumi_rules.disable_rule(s, other, False, shown)).status_code == 200
+    await _delete(rig, card, files=False)
+    theirs, video = "Final/Season 1/Final S01E06.mkv", f"{LIBRARY}/{OFFICIAL}"
+    if found == "its video lost":
+        rig.client.lose(video)
+    elif found == "its name taken":
+        rig.client.disk[f"{LIBRARY}/{theirs}"] = "the owner's"
+    async with rig.maker() as s:
+        assert (await bangumi_rules.enable_rule(s, other)).status_code == 200
+    await ticks(rig)
+    if found == "whole":
+        assert rig.disk()[theirs] == "v1" and (await rig.torrent(twin.id)).held
+    elif found == "its video lost":
+        assert await not_renamed(rig) == {twin.id: LOST[::2]}
+        [lost] = rig.client.torrents.values()
+        rig.client.disk[f"{lost.folder}/{next(n for n in lost.names if n.endswith('.mkv'))}"] = lost.hash
+        await look_again(rig, other)
+        await ticks(rig)
+        assert rig.disk()[theirs] == "v1"
+    await _delete(rig, other, files=True)
+    assert rig.client.torrents == {}
+    assert rig.disk() == ({theirs: "the owner's"} if found == "its name taken" else {})
+
+
+async def test_a_card_that_waited_for_a_torrent_has_what_a_switch_left_of_it(rig):
+    """Its video was lost. The switch gave it up for the card that switched,
+    and no card took its notes along."""
+    [card], [other] = await rig.show("Show"), await rig.show("Final")
+    v1 = await rig.release(card, V1, [f"{V1}.mkv", "notes.txt"], root="v1", label="v1")
+    await ticks(rig)
+    await _both_have(rig, other, v1, downloaded=False, pikpak_cloud_path=None)
+    await rig.lose(v1, ".mkv")
+    await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    await _delete(rig, card, files=True)
+    assert (await rig.torrent(v1)) is None and list(rig.disk().values()) == ["v1"]
+    await _delete(rig, other, files=True)
+    assert rig.client.torrents == {} and rig.disk() == {}
+
+
+@pytest.mark.parametrize("why", ["moved away", "a file of two torrents"])
+async def test_what_a_switch_left_of_the_old_torrent_goes_with_its_card(rig, why):
+    """Its video was lost, so the switch had none to retire, and its torrent
+    stayed with its notes."""
+    [card] = await rig.show()
+    v1 = await rig.release(card, V1, [f"{V1}.mkv", "notes.txt"], root="v1", label="v1")
+    await ticks(rig)
+    old = await rig.torrent(v1)
+    if why == "moved away":
+        rig.client.torrents_set_location(f"{LIBRARY}/Overflow", [old.hash])
+    else:
+        rig.client.serve("foreign", [("notes.txt", b"encoded")])
+        foreign = rig.client.hold("foreign", (await rig.card(card)).save_path, category="Personal")
+    await rig.lose(v1, ".mkv")
+    await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    assert old.hash in rig.client.torrents and "v2" in rig.disk().values()
+    if why == "a file of two torrents":
+        rig.client.torrents_delete(False, [foreign])
+    await _delete(rig, card, files=True)
+    assert rig.client.torrents == {}
+
+
+async def test_an_episode_a_card_lacks_stays_missing_through_another_merge_and_undo(rig):
+    [winner], [loser], [third] = await rig.show("Show"), await rig.show("Alias"), await rig.show("Final")
+    v1 = await rig.release(winner, V1, label="v1")
+    await _both_have(rig, loser, v1)
+    await _both_have(rig, third, v1)
+    first, second = await _merged(rig, winner, loser), await _merged(rig, winner, third)
+    await rig.release(winner, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    await _undone(rig, second)
+    lacks = {winner: (1, 1), loser: (0, 1), third: (0, 1)}
+    assert await _undone(rig, first) == (lacks, [])
+    assert await _undone(rig, await _merged(rig, third, loser)) == (lacks, [])
+
+
+async def test_a_card_takes_no_file_along_that_another_one_left(rig):
+    """v1 was replaced on one card, and came again for another, which was
+    deleted and left its files."""
+    [card], [other] = await rig.show("Show"), await rig.show("Final")
+    v1 = await rig.release(card, V1, label="v1")
+    await ticks(rig)
+    await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig, 6)
+    folder = (await rig.card(other)).save_path
+    rig.client.hold((await rig.torrent(v1)).url, folder)
+    await _both_have(rig, other, v1, pikpak_cloud_path=folder)
+    await _delete(rig, other, files=False)
+    await _delete(rig, card, files=True)
+    assert rig.disk() == {"Final/Season 1/Final S01E06.mkv": "v1"}
+
+
+@pytest.mark.parametrize("told", ["still asked", "let go"])
+async def test_a_lost_release_whose_place_is_taken_stays_so_through_a_merge(rig, told):
+    """That another release has its episode stood on the episode alone."""
+    loser, v1 = await first_version(rig)
+    await rig.lose(v1)
+    await rig.release(loser, OTHER, minutes=30, subgroup=2, label="other")
+    await ticks(rig)
+    if told == "let go":
+        async with rig.maker() as s:
+            assert (await version_center.let_go(s, v1)).status_code == 200
+    before = await not_renamed(rig)
+    assert before == ({} if told == "let go" else {v1: LOST[::2]})
+    [winner] = await rig.show("Final")
+    async with rig.maker() as s:
+        await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    assert await not_renamed(rig) == before and await counted(rig) == (1, 1)
+
+    if told == "still asked":
+        # It is back where qBittorrent looks for it, under the name it has
+        # there since it gave up the episode's, and the owner asks for it.
+        lost = rig.client.torrents[(await rig.torrent(v1)).hash]
+        rig.client.disk[f"{lost.folder}/{lost.names[0]}"] = lost.hash
+        await press_retry(rig, v1)
+        await ticks(rig)
+        assert await not_renamed(rig) == {} and (await rig.status(v1))[0] != "pending"
+        assert (await rig.torrent(v1)).held
+
+
+@pytest.mark.parametrize("name, group", [(V2, 1), (OTHER, 2)], ids=["next version", "other group"])
+@pytest.mark.parametrize("told", ["still asked", "let go"])
+async def test_a_lost_release_keeps_its_episode_through_a_merge_and_an_undo(rig, name, group, told):
+    """The settle puts no release without a file in an episode, so one that
+    lost it counted as an episode of its own from then on."""
+    loser, v1 = await first_version(rig)
+    await rig.lose(v1)
+    await look_again(rig, loser)
+    await ticks(rig)
+    if told == "let go":
+        async with rig.maker() as s:
+            assert (await version_center.let_go(s, v1)).status_code == 200
+    before = await not_renamed(rig)
+    [winner] = await rig.show("Final")
+    async with rig.maker() as s:
+        history = await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    assert await not_renamed(rig) == before and await counted(rig) == (0, 1)
+    new = await rig.release(winner, name, minutes=60, subgroup=group, label="new")
+    await ticks(rig)
+    assert rig.disk() == {"Final/Season 1/Final S01E06.mkv": "new"} and await counted(rig) == (1, 1)
+
+    async with rig.maker() as s:
+        await undo_and_commit(s, history_id=history.id, undone_by="owner")
+    await ticks(rig)
+    async with rig.maker() as s:
+        cards = {card.id: (card.completed_count, card.episode_count) for card in await list_cards(s)}
+    assert cards == {loser: (0, 1), winner: (1, 1)} and await rig.status(new) == DONE
+
+
+async def test_a_lost_release_stays_so_when_the_other_card_has_the_one_in_its_place(rig):
+    """The merge drops the loser's row of that one, and the winner's stands
+    for it."""
+    loser, v1 = await first_version(rig)
+    await rig.lose(v1)
+    other = await rig.torrent(await rig.release(loser, OTHER, minutes=30, subgroup=2, label="other"))
+    await ticks(rig)
+    async with rig.maker() as s:
+        assert (await version_center.let_go(s, v1)).status_code == 200
+    [winner] = await rig.show("Final")
+    async with rig.maker() as s:
+        s.add(Torrent(bangumi_id=winner, name=other.name, url=other.url, hash=other.hash, downloaded=True,
+                      pikpak_cloud_path=other.pikpak_cloud_path, mikan_subgroup_id=2))
+        await s.commit()
+    await ticks(rig)
+    async with rig.maker() as s:
+        await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    assert await not_renamed(rig) == {} and await counted(rig) == (1, 1)
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["of one card", "of both cards"])
+async def test_a_lost_release_an_older_program_left_in_two_episodes_is_in_one_after_a_merge(rig, both):
+    loser, v1 = await first_version(rig)
+    [winner] = await rig.show("Final")
+    if both:
+        await _both_have(rig, winner, v1)
+    await rig.lose(v1)
+    await look_again(rig, loser)
+    await ticks(rig)
+    async with rig.maker() as s:
+        slot = EpisodeSlot(series_id=(await rig.card(loser)).series_id, season=1, episode_key="E07",
+                           official_name="Show S01E07")
+        s.add(slot)
+        await s.flush()
+        [member] = (await s.scalars(select(SlotMember).where(SlotMember.torrent_id == v1))).all()
+        s.add(SlotMember(slot_id=slot.id, torrent_id=v1, file_state=member.file_state,
+                         **{c: getattr(member, c) for c in ("group_key", "title_key", "shape", "file_path",
+                                                            "first_seen_at")}))
+        await s.commit()
+    async with rig.maker() as s:
+        await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    async with rig.maker() as s:
+        assert (await s.scalars(select(EpisodeSlot.official_name))).all() == ["Final S01E06"]
+    assert await counted(rig) == (0, 1)
+
+
+async def test_a_lost_release_both_cards_had_keeps_its_episode_through_a_merge(rig):
+    """The loser's row said that it is gone, and goes; the winner's was told
+    ``shared``."""
+    [winner], [loser] = await rig.show("Final"), await rig.show("Show")
+    v1 = await rig.torrent(await rig.release(loser, V1, label="v1"))
+    await rig.tick()
+    async with rig.maker() as s:
+        twin = Torrent(bangumi_id=winner, name=v1.name, url=v1.url, hash=v1.hash, downloaded=True,
+                       pikpak_cloud_path=v1.pikpak_cloud_path, mikan_subgroup_id=1)
+        s.add(twin)
+        await s.commit()
+    await ticks(rig)
+    await rig.lose(v1.id)
+    await rig.release(loser, OTHER, minutes=30, subgroup=2, label="other")
+    await ticks(rig)
+    async with rig.maker() as s:
+        await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    assert await not_renamed(rig) == {twin.id: LOST[::2]} and await counted(rig) == (1, 1)
+
+
+async def test_a_lost_release_both_cards_had_keeps_its_episode_through_an_undo(rig):
+    [winner], [loser] = await rig.show("Final"), await rig.show("Show")
+    v1 = await rig.release(loser, V1)
+    await ticks(rig)
+    await _both_have(rig, winner, v1)
+    await rig.lose(v1)
+    await rig.release(loser, OTHER, subgroup=2, minutes=60)
+    await ticks(rig)
+    cards, again = await _undone(rig, await _merged(rig, winner, loser))
+    assert again == [] and cards[loser] == (1, 1)
+
+
+async def test_a_lost_release_is_of_the_episode_it_was_known_by_after_a_merge(rig):
+    """Its own name says no number: that of its video did, while it had one."""
+    [loser], [winner] = await rig.show("Show"), await rig.show("Final", 2)
+    v1 = await rig.release(loser, "Show", [f"{V1}.mkv"], label="v1")
+    await ticks(rig)
+    await rig.lose(v1)
+    await look_again(rig, loser)
+    await ticks(rig)
+    await _merged(rig, winner, loser)
+    assert (await rig.slot(v1)).episode_key == "E06"
+    lost = rig.client.torrents[(await rig.torrent(v1)).hash]
+    rig.client.disk[f"{lost.folder}/{lost.names[0]}"] = lost.hash
+    await press_retry(rig, v1)
+    await ticks(rig)
+    assert rig.disk() == {"Final/Season 2/Final S02E06.mkv": "v1"} and await not_renamed(rig) == {}
+
+
+async def test_a_release_two_episodes_disagree_about_is_looked_at_after_a_merge(rig):
+    """An older program left it in two and wrote only in one that it is
+    there."""
+    [loser], [winner] = await rig.show("Show"), await rig.show("Final")
+    v1 = await rig.release(loser, V1, label="v1")
+    await ticks(rig)
+    member = await rig.member(v1)
+    async with rig.maker() as s:
+        slot = EpisodeSlot(series_id=(await rig.card(loser)).series_id, season=1, episode_key="E07",
+                           official_name="Show S01E07")
+        s.add(slot)
+        await s.flush()
+        s.add(SlotMember(slot_id=slot.id, torrent_id=v1, file_state=MemberFileState.MISSING,
+                         **{c: getattr(member, c) for c in ("group_key", "title_key", "shape", "file_path",
+                                                            "first_seen_at")}))
+        await s.commit()
+    await _merged(rig, winner, loser)
+    assert rig.disk() == {"Final/Season 1/Final S01E06.mkv": "v1"} and await rig.status(v1) == DONE
+
+
+async def test_a_lost_release_that_leaves_the_one_in_its_place_is_looked_for_again(rig):
+    """That one is of another card of the show, which is not merged."""
+    one, two = await rig.show("Show", 1, "Group", "Other")
+    v1 = await rig.release(one, V1, label="v1")
+    await rig.tick()
+    await rig.lose(v1)
+    await rig.release(two, OTHER, minutes=30, subgroup=2, label="other")
+    await ticks(rig)
+    [final] = await rig.show("Final")
+    async with rig.maker() as s:
+        await merge_and_commit(s, winner_id=final, loser_id=one, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    lost = rig.client.torrents[(await rig.torrent(v1)).hash]
+    rig.client.disk[f"{lost.folder}/{lost.names[0]}"] = lost.hash
+    await look_again(rig, final)
+    await ticks(rig)
+    assert rig.disk() == {OFFICIAL: "other", "Final/Season 1/Final S01E06.mkv": "v1"}
+
+
+async def test_a_retry_of_one_that_was_never_named_and_is_gone_is_answered(rig):
+    """It waited for the owner, its file went, and the show was merged."""
+    card, _ = await first_version(rig)
+    other = await rig.release(card, OTHER, minutes=30, subgroup=2, label="other")
+    await ticks(rig)
+    await rig.lose(other)
+    await look_again(rig, card)
+    await ticks(rig)
+    [final] = await rig.show("Final")
+    async with rig.maker() as s:
+        await merge_and_commit(s, winner_id=final, loser_id=card, merge_reason="test", merged_by="owner")
+    await ticks(rig)
+    rig.client.torrents_delete(True, [(await rig.torrent(other)).hash])
+    await press_retry(rig, other)
+    await ticks(rig)
+    assert await not_renamed(rig) == {other: ("conflict", "not_held")}
+
+
+async def test_the_old_release_put_back_while_its_switch_fails_is_named_again(rig, monkeypatch):
+    card, v1 = await first_version(rig)
+    old = await rig.torrent(v1)
+    rig.client.torrents_delete(True, [old.hash])
+    rig.client.settle()
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    retired, stopped = VersionSwapService._old_retired, []
+
+    async def no_answer_at_first(self, ctx):
+        if not stopped:
+            stopped.append(ctx.swap_id)
+            raise RuntimeError("no answer")
+        return await retired(self, ctx)
+    monkeypatch.setattr(VersionSwapService, "_old_retired", no_answer_at_first)
+    for _ in range(6):
+        if not stopped:
+            await rig.tick()
+    assert stopped
+    rig.client.hold(old.url, f"{LIBRARY}/{SEASON}")
+    rig.client.torrents_delete(True, [(await rig.torrent(v2)).hash])
+    await ticks(rig, 6)
+    assert await rig.status(v1) == DONE and rig.disk() == {OFFICIAL: "v1"}
 
 
 async def test_a_version_that_stands_by_takes_the_place_of_a_file_that_is_gone(rig):

@@ -872,8 +872,14 @@ class TestKeepCurrent:
         assert answer.status_code == 200 and answer.data["removal"] == "shared"
         assert "Another card" in answer.msg_en and "另一张卡片" in answer.msg_zh
         assert await desk.conflicts() == [] and await desk.rows(DownloaderRemoval) == []
-        await desk.tick()
-        assert mine.hash in desk.client.torrents and RIVAL in desk.files()
+        # It is that card's from now on: named and in the folder of its show.
+        for _ in range(3):
+            qbittorrent._last_rename = float("-inf")
+            await desk.tick()
+        assert desk.client.torrents[mine.hash].folder == "/downloads/Bangumi/Else/Season 1"
+        assert (await desk.one(Torrent, Torrent.bangumi_id == other, Torrent.hash == mine.hash)
+                ).rename_status is RenameStatus.DONE
+        assert desk.files() == [KEPT] and await desk.conflicts() == []
 
     async def test_a_release_whose_file_is_the_episode_in_use_is_kept(self, desk):
         """Up to 5.1 a rename onto a taken name left two torrents with one

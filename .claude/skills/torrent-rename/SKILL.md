@@ -19,7 +19,7 @@ A release the settle found gone is not there to watch: `renamed_at` is cleared, 
 
 - A new field that changes the folder or the file name needs its own variable, and raises the series' or the card's version.
 - A new downloader call inside a step needs its own action, so a crash and an edit can fall between.
-- After a change, check every write of `rename_status` or `renamed_at`: only `record_settled` writes `done` for a qBittorrent file, or a swap that placed it, which makes the row `pending` again in the turn that ends it (`RenameAgain` here). `remove_put_away` and `nothing_to_settle` write it on a release that has no file any more: nothing is left to settle.
+- After a change, check every write of `rename_status` or `renamed_at`: only `record_settled` writes `done` for a qBittorrent file, or a swap that placed it, which makes the row `pending` again in the turn that ends it (`RenameAgain` here). `remove_put_away` and `nothing_to_settle` write it on a release that has no file any more: nothing is left to settle. The next edit looks again for one that was lost or let go of, never for one whose torrent went by a decision (`Torrent.held` false).
 - A rule that newly fails is a bug until shown otherwise: replay the path with `ShowRig` (`backend/src/tests/show_rig.py`) and `backend/src/tests/fake_qbittorrent.py`.
 
 ## Not covered

@@ -617,14 +617,14 @@ class VersionSwapService:
         return moved
 
     async def _leave_before_retire(
-        self, ctx: _SwapSnapshot, new_step: SwapStep, *, old_is_gone: bool = False, **values
+        self, ctx: _SwapSnapshot, new_step: SwapStep, *, old_is_gone: bool = False, left: bool = False, **values
     ) -> Optional[bool]:
         """``_advance`` out of the steps where nothing is removed yet (to
         ``old_retired``, or recording the file ``staged`` retires), unless
         something stops the swap by now (``_stopped``): the step looked at
         the downloader since it began, and the owner may have decided
         meanwhile. ``old_is_gone``: the release it replaces has no file any
-        more. True once written, False when the swap moved meanwhile, None
+        more, ``left``: and its torrent stays. True once written, False when the swap moved meanwhile, None
         when it was stopped."""
         # The first write takes SQLite's write lock: from the look after it to
         # the commit nobody else decides anything.
@@ -637,7 +637,7 @@ class VersionSwapService:
             return None
         await self.repo.advance_swap(ctx.swap_id, ctx.step, new_step, **values)
         if old_is_gone:
-            await self._has_no_file(ctx.from_member_id, ctx.from_torrent_id, MemberFileState.MISSING)
+            await self._has_no_file(ctx, MemberFileState.MISSING, left=left)
         await self.session.commit()
         return True
 
@@ -717,15 +717,24 @@ class VersionSwapService:
         await self.session.commit()
         return True
 
-    async def _has_no_file(self, member_id: int, torrent_id: Optional[int], state: MemberFileState) -> None:
-        """This release has no file any more: nothing settles it, and nothing
-        is said of a name it did not get."""
-        await self.repo.set_file_state(member_id, state)
-        if torrent_id is not None:
-            await TorrentRepository(self.session).nothing_to_settle([torrent_id])
+    async def _has_no_file(self, ctx: _SwapSnapshot, state: MemberFileState, *, left: bool) -> None:
+        """The release this swap replaces has no file any more: nothing
+        settles it, and nothing is said of a name it did not get. ``left``: its
+        torrent stays with what else it has. It is another card's from now on
+        when that one has it too or waits for it, else it goes with its card."""
+        await self.repo.set_file_state(ctx.from_member_id, state)
+        if ctx.from_torrent_id is None:
+            return
+        torrents = TorrentRepository(self.session)
+        if left and await self._another_card_has(ctx):
+            row = await torrents.get_by_id(ctx.from_torrent_id, fresh=True)
+            await torrents.hand_over([row], {row.bangumi_id})
+            left = False
+        await (torrents.nothing_to_settle if left else torrents.put_away)([ctx.from_torrent_id])
 
     async def _lose(self, member_id: int, torrent_id: Optional[int], state: MemberFileState) -> None:
-        """``_has_no_file``, and the episode goes on without this release."""
+        """The episode goes on without this release, whose file the switch
+        deleted (``TRASHED``) or did not find."""
         await lose_release(self.session, member_id, state)
         if torrent_id is not None:
             await TorrentRepository(self.session).nothing_to_settle([torrent_id])
@@ -871,10 +880,10 @@ class VersionSwapService:
                 if blind:
                     return await self._fail(ctx, SwapError.CANNOT_SEE_DISK, _BLIND)
             else:
-                gone, target = await self._old_without_a_file(ctx)
+                gone, target, left = await self._old_without_a_file(ctx)
                 if target is None or await self._another_card_has(ctx):
                     return await self._leave_before_retire(
-                        ctx, SwapStep.OLD_RETIRED, old_is_gone=gone, deadline_at=limit) is not False
+                        ctx, SwapStep.OLD_RETIRED, old_is_gone=gone, left=left, deadline_at=limit) is not False
             action = self.policy.retire_action
             recording = {"retired_file_id": target.file_id, "retired_action": action, "deadline_at": limit}
             recorded = await self._leave_before_retire(ctx, SwapStep.STAGED, **recording)
@@ -883,16 +892,16 @@ class VersionSwapService:
             ctx = replace(ctx, **recording)
         else:
             action = ctx.retired_action or self.policy.retire_action
-            target = next((f for f in holders if f.file_id == ctx.retired_file_id), None)
+            target, left = next((f for f in holders if f.file_id == ctx.retired_file_id), None), False
             if blind and any(_is_old(ctx, f) for f in files):
                 return await self._end(ctx, SwapError.CANNOT_SEE_DISK, _BLIND, files)
             if target is None:
-                gone, target = await self._old_without_a_file(ctx)
+                gone, target, left = await self._old_without_a_file(ctx)
                 if not gone:
                     return await self._end(
                         ctx, SwapError.RETIRE_REFUSED, "the file in use is under another name now", files)
             if target is None:
-                return await self._retired(ctx)
+                return await self._retired(ctx, left=left)
         try:
             outcome, _ = await self.downloader.retire_file(
                 TrackedTorrent(hash=ctx.from_hash or "", save_path=ctx.folder),
@@ -907,9 +916,10 @@ class VersionSwapService:
                 raise
             files = await self.downloader.list_folder(ctx.folder)
             return await self._end(ctx, SwapError.RETIRE_REFUSED, str(e), files)
+        retired = outcome in (RetireOutcome.RETIRED, RetireOutcome.ALREADY_GONE)
         # Of a file that is gone only its torrent stays, which stops nothing.
-        if outcome in (RetireOutcome.RETIRED, RetireOutcome.ALREADY_GONE) or target.presence is Presence.GONE:
-            return await self._retired(ctx)
+        if retired or target.presence is Presence.GONE:
+            return await self._retired(ctx, left=not retired)
         code = SwapError.UNSUPPORTED if outcome == RetireOutcome.UNSUPPORTED else SwapError.RETIRE_REFUSED
         # An answer to the first try says that nothing was touched.
         return await fail(ctx, code, f"retire_file answered {outcome.value}")
@@ -920,26 +930,27 @@ class VersionSwapService:
         return row is not None and row.hash is not None and bool(
             await TorrentRepository(self.session).get_hashes_owned_elsewhere([row.hash], {row.bangumi_id}))
 
-    async def _old_without_a_file(self, ctx: _SwapSnapshot) -> tuple[bool, Optional[FileIdentity]]:
+    async def _old_without_a_file(self, ctx: _SwapSnapshot) -> tuple[bool, Optional[FileIdentity], bool]:
         """The folder shows no file of the replaced release under the official
-        name. Whether its video is gone, and the name its torrent still has
-        for it there: it is retired by that, since the torrent has other
-        files, and would bring the video back over the new one."""
+        name. Whether its video is gone, the name its torrent still has for it
+        there, and whether that torrent is there at all: it is retired by the
+        name, since the torrent has other files, and would bring the video back
+        over the new one."""
         held = await self._held(ctx, ctx.from_hash)
         if held is None:
-            return True, None
+            return True, None, False
         if not _has_no_video(held, ctx.official_name):
-            return False, None
+            return False, None, True
         video = held.videos[0]
         if len(held.videos) > 1 or "/" in video.name or not same_folder(held.folder, ctx.folder):
-            return True, None
-        return True, FileIdentity(ctx.folder, video.name, held.hash, video.size, held.hash, Presence.GONE)
+            return True, None, True
+        return True, FileIdentity(ctx.folder, video.name, held.hash, video.size, held.hash, Presence.GONE), True
 
-    async def _retired(self, ctx: _SwapSnapshot) -> bool:
+    async def _retired(self, ctx: _SwapSnapshot, *, left: bool) -> bool:
         moved = await self.repo.advance_swap(
             ctx.swap_id, SwapStep.STAGED, SwapStep.OLD_RETIRED, deadline_at=self.now() + RETIRED_SETTLE_TIMEOUT)
         if moved:
-            await self._has_no_file(ctx.from_member_id, ctx.from_torrent_id, MemberFileState.TRASHED)
+            await self._has_no_file(ctx, MemberFileState.TRASHED, left=left)
         await self.session.commit()
         return moved
 

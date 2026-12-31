@@ -27,6 +27,11 @@ half done (``.scratch/decide-then-do/spec.md``):
   does not drop it before it is sent.
 * ``torrent.moving_to``: the folder qBittorrent is asked to move this torrent
   to, until it is seen there. Its folders say that a torrent is AutoBangumi's.
+* ``torrent.held``: whether qBittorrent has it for this card. That a decision
+  took a torrent away was only on its ``slot_member`` (``trashed``), which a
+  merge of two shows took away, and which stayed when the torrent was
+  downloaded again. So the settle looks at each of those once, and nothing is
+  known of any other row until it is looked at.
 * ``bangumi.read_owed``: the card was subscribed or activated and its own feed
   was not read since. A card from before owes nothing.
 
@@ -49,8 +54,8 @@ pin keeps versions of the show unmanaged, as before.
 
 The downgrade refuses while anything is owed: the program of 0026 would
 forget it. It drops ``picked`` (the filter decides again) and ``moving_to``
-(that program looks for nothing by it), and makes ``standby`` ``pending``, as
-that program wrote it. An add that may still arrive (``downloader_add``) owes
+(that program looks for nothing by it) and ``held``, and makes ``standby``
+``pending``, as that program wrote it. An add that may still arrive (``downloader_add``) owes
 nothing by itself: the row it was asked for knows it, or a removal is owed.
 Rolling back is not downgrading a live
 database: stop the service and restore the pre-upgrade binary together with
@@ -110,6 +115,30 @@ WHERE rename_status = 'conflict' AND rename_error IS NULL
 """
 
 
+#: Every version of the torrent of ``{row}`` had its file deleted.
+_DELETED = """{row}.downloaded = 1 AND {row}.state <> 'excluded' AND {row}.hash IS NOT NULL
+  AND EXISTS (SELECT 1 FROM slot_member AS m WHERE m.torrent_id = {row}.id)
+  AND NOT EXISTS (SELECT 1 FROM slot_member AS m WHERE m.torrent_id = {row}.id AND m.file_state <> 'trashed')"""
+
+#: 0026 downloaded none again that another row had, so where another has the
+#: torrent it is there for that one.
+_ANOTHERS = f"""
+UPDATE torrent SET held = 0, rename_status = 'done', rename_conflict_target = NULL, rename_error = NULL
+WHERE {_DELETED.format(row="torrent")}
+  AND EXISTS (SELECT 1 FROM torrent AS other WHERE other.hash = torrent.hash AND other.id <> torrent.id
+              AND other.downloaded = 1 AND other.state <> 'excluded' AND NOT ({_DELETED.format(row="other")}))
+"""
+
+#: 0026 went by ``renamed_at``: a torrent it downloaded again has none, and
+#: still the status from before.
+_TO_SETTLE = f"""
+UPDATE torrent SET rename_status = 'pending', rename_conflict_target = NULL, rename_error = NULL
+WHERE held IS NULL AND ({_DELETED.format(row="torrent")}
+  OR downloaded = 1 AND state <> 'excluded' AND rename_status = 'done'
+     AND renamed_at IS NULL AND renamed_file_count IS NULL)
+"""
+
+
 #: What the cleanup of a moved show's old folders noted when it gave up a
 #: trash, and what it goes on from: the Season folder, the old show folder.
 _LOOKS_AGAIN = """
@@ -140,6 +169,7 @@ def upgrade() -> None:
     _atomic()
     op.add_column("torrent", sa.Column("picked", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("torrent", sa.Column("moving_to", sa.String(), nullable=True))
+    op.add_column("torrent", sa.Column("held", sa.Boolean(), nullable=True))
     op.add_column("bangumi", sa.Column("read_owed", sa.String(), nullable=True))
     op.add_column("download_attempt", sa.Column("unwanted", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
@@ -176,6 +206,8 @@ def upgrade() -> None:
     )
     op.execute("ALTER TABLE version_swap DROP COLUMN old_subtitles_retired")
     op.execute(_STANDS_BY)
+    op.execute(_ANOTHERS)
+    op.execute(_TO_SETTLE)
     op.execute(_LOOKS_AGAIN)
 
 
@@ -200,5 +232,6 @@ def downgrade() -> None:
     _freeze_edit("")
     op.execute("ALTER TABLE download_attempt DROP COLUMN unwanted")
     op.execute("ALTER TABLE torrent DROP COLUMN picked")
+    op.execute("ALTER TABLE torrent DROP COLUMN held")
     op.execute("ALTER TABLE torrent DROP COLUMN moving_to")
     op.execute("ALTER TABLE bangumi DROP COLUMN read_owed")

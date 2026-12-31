@@ -29,7 +29,7 @@ import enum
 import logging
 import posixpath
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Optional
@@ -63,6 +63,7 @@ from module.domain.models.episode_version import (
 from module.domain.models.torrent import RenameError, Torrent
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.release_seats import seat_releases
+from module.domain.relocate import shift_key
 from module.domain.show_layout import name_after_edit
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.torrent import TorrentRepository
@@ -225,6 +226,59 @@ async def seat_show(session: AsyncSession, series: Series, method: str, *, by_of
     await repo.reseat(series.id, before, after)
     logger.info("[Versions] Show %s: its releases were put in the episode each is of", series.id)
     return True
+
+
+async def move_releases(session: AsyncSession, torrents: Collection[int], old: Bangumi, new: Bangumi,
+                        method: str) -> None:
+    """Inside a turn: these releases went from card ``old`` to ``new``, of
+    another show or with another offset. The settle gives one that has a file
+    its episode there. It never does for one that has none, so what is known
+    of that one goes along. Of one an older program left in two episodes, to
+    the one its name reads as."""
+    repo = EpisodeVersionRepository(session)
+    read = await _reader(repo, new.series, torrents)
+    await repo.leave_slots(torrents, {
+        member.id: await _slot_there(repo, slot, key, new, method)
+        for member, slot, key in _one_each(await repo.gone_versions(torrents), old, new, lambda _, key: key, read)})
+
+
+async def copy_gone_versions(session: AsyncSession, rows: Mapping[int, int], old: Bangumi, new: Bangumi,
+                             method: str) -> None:
+    """Inside a turn: rows (by ID) of card ``old`` and the ones of card
+    ``new`` for the same torrents. One without a file has none for the other
+    card either, and its episode there says so."""
+    repo = EpisodeVersionRepository(session)
+    read = await _reader(repo, old.series, rows)
+    for member, slot, key in _one_each(await repo.gone_versions(rows), old, new, lambda slot, _: slot.episode_key, read):
+        await repo.add_member(await _slot_there(repo, slot, key, new, method), rows[member.torrent_id],
+                              member.file_path, release_facts(member), member.file_state)
+
+
+def _one_each(
+    versions: Iterable[tuple[SlotMember, EpisodeSlot]], old: Bangumi, new: Bangumi,
+    known: Callable[[EpisodeSlot, str], str], read: Callable[[int], Optional[str]],
+) -> Collection[tuple[SlotMember, EpisodeSlot, str]]:
+    """Of each torrent of card ``old`` one version, with the number its
+    episode has with the offset of ``new``: from the one it is known by, for
+    its names were read when it had a file. Not one that offset leaves no
+    number. Of one an older program left in two episodes, the one its name
+    reads as (``read``), of the numbers ``known`` tells it by."""
+    found: dict[int, tuple[SlotMember, EpisodeSlot, str]] = {}
+    for member, slot in versions:
+        key = shift_key(slot.episode_key, (new.offset or 0) - (old.offset or 0))
+        if key is not None and (
+                member.torrent_id not in found or known(slot, key) == read(member.torrent_id)):
+            found[member.torrent_id] = (member, slot, key)
+    return found.values()
+
+
+async def _slot_there(repo: EpisodeVersionRepository, slot: EpisodeSlot, key: str, new: Bangumi, method: str) -> int:
+    """The episode ``key`` in the show of ``new``, named as ``slot`` is if it
+    is not there yet."""
+    place = (new.series.season, key)
+    there, _ = await repo.get_or_create_slot(EpisodeKey(new.series_id, *place), name_after_edit(
+        slot.official_name, (slot.season, slot.episode_key), new.series.canonical_title, place, method))
+    return there.id
 
 
 async def lose_release(
