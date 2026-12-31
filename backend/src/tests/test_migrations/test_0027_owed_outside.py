@@ -276,7 +276,7 @@ def test_a_new_revision_would_add_and_drop_no_table_and_no_column(tmp_path):
     """Autogenerate offers to drop the table of a model ``alembic/env.py``
     does not import."""
     (tmp_path / "data").mkdir()
-    _alembic(tmp_path, "upgrade", HEAD)
+    _alembic(tmp_path, "upgrade", "head")
     env = {name: value for name, value in os.environ.items() if name != "AB_ALEMBIC_DB_URL"}
 
     compared = subprocess.run([sys.executable, "-m", "alembic", "-c", str(BACKEND_DIR / "alembic.ini"), "check"],

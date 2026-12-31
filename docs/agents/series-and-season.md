@@ -16,6 +16,7 @@ Paths are under `backend/src/module/`.
 ## An edit of title, season, year or offset
 
 - With the file ledger it is a RELOCATE op: `docs/agents/episode-versions.md` and the docstring of `services/relocate.py`.
+- `torrent.pikpak_cloud_path` is spelled as `Bangumi.save_path` is (`Bangumi/...`), and the paths of the ledger and of a `Relocation` start at the root (`/Bangumi/...`, `clean_cloud_path`). Never compare one with the other as they are.
 - With qBittorrent it writes what is wanted in one queue turn and calls no downloader: the docstring of `services/show_edit.py` has the rules and the refusals. The settle (`services/renamer.py`) moves and names the files right after, and again at each rename tick. Skill: `torrent-rename`.
 - With either downloader it must send the `version` and `series_version` the page showed, else 409 `stale_view`; when either moved since, whichever of the two the edit writes, 409 `version_conflict`.
 - The show is the unit, not the card: an edit of title, season or year marks the files of every card of the series.

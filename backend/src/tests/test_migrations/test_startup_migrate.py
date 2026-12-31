@@ -69,7 +69,7 @@ async def test_run_migrations_on_fresh_db_creates_schema(tmp_path, monkeypatch):
     assert row is not None
     assert "jellyfin_title_change" in tables
     assert {"downloader_removal", "mikan_command"} <= tables
-    assert row[0] == "0027_owed_outside"
+    assert row[0] == "0028_moved_show_folder"
 
 
 @pytest.mark.xfail(

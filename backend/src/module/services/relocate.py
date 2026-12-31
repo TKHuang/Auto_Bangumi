@@ -176,16 +176,25 @@ async def commit_relocation(session: AsyncSession, op: LedgerOp, rel: Relocation
                           .execution_options(synchronize_session=False))
     if rel.clears_path_override:
         await BangumiRepository(session).clear_path_overrides(rel.series_id)
+        await _downloads_name(session, rel)
     await _confirmed_scopes(session, rel)
-    cards = select(Bangumi.id).where(Bangumi.series_id == rel.series_id)
-    await session.execute(
-        update(Torrent).where(Torrent.bangumi_id.in_(cards), Torrent.pikpak_cloud_path == rel.src.season_path)
-        .values(pikpak_cloud_path=rel.dst.season_path).execution_options(synchronize_session=False))
     cleanup = "pending" if rel.moves_folder else "same_folder"
     await session.execute(update(LedgerOp).where(LedgerOp.id == op.id)
                           .values(relocation=rel.with_cleanup(cleanup).text())
                           .execution_options(synchronize_session=False))
     logger.info("[relocate] op %s: series %s now plays from %s", op.id, rel.series_id, rel.dst.season_path)
+
+
+async def _downloads_name(session: AsyncSession, rel: Relocation) -> None:
+    """Every download of the show that names a folder names the new one, as
+    ``Bangumi.save_path`` spells it: its files were all in one folder, or the
+    edit would have been refused. The old name is not compared: a row spells
+    it as the settings do, ``rel`` from the root."""
+    cards = select(Bangumi.id).where(Bangumi.series_id == rel.series_id)
+    await session.execute(
+        update(Torrent).where(Torrent.bangumi_id.in_(cards), Torrent.pikpak_cloud_path.is_not(None))
+        .values(pikpak_cloud_path=f"{rel.dst.root_path}/Season {rel.dst.season}")
+        .execution_options(synchronize_session=False))
 
 
 async def _confirmed_scopes(session: AsyncSession, rel: Relocation) -> None:

@@ -8,7 +8,8 @@ SQLite ledger and FakeDrive, every call a checked entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import inspect, update
@@ -25,7 +26,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.models.bangumi import BangumiUpdate
-from module.services import bangumi_rules, card_status, relocate
+from module.services import bangumi_rules, card_status, relocate, torrent_status
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.collector import (
     FeedChoice,
@@ -33,6 +34,8 @@ from module.services.collector import (
     SeasonCollectorService,
 )
 from module.services.download_removal import CardsHeld, removing
+from module.services.downloader.interface import TorrentFile
+from module.services.downloader.pikpak import PikPakDownloader
 from module.services.empty_folder import gap_over
 from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import Result
@@ -182,6 +185,102 @@ class TestNewFolderWithNoFileInTheLibrary:
         assert (await ow.card(card)).path_override is None
         assert ow.drive.write_calls == writes and await ow.relocates() == []
         assert (await ow.torrent_row(inspect(torrent).identity[0])).pikpak_cloud_path == SEASON
+
+
+class TestTheFolderADownloadNames:
+    """``torrent.pikpak_cloud_path``, written as the card's save path is:
+    ``Bangumi-dev/...``, where the op's own paths start at the root."""
+
+    SENT_TO = "Bangumi-dev/Show/Season 1"
+    """The card's save path before any edit, which a send writes on the row."""
+
+    @staticmethod
+    async def bound(ow: Mover, number: int):
+        """An episode from before the ledger, its file confirmed."""
+        old = await ow.old_episode(number)
+        assert (await ow.audit(old.slot_id)).code == "candidate"
+        assert (await ow.bind(old.slot_id, old.file_id)).result is Result.DONE
+        return old
+
+    async def sent(self, ow: Mover) -> None:
+        """What the refresh writes on the rows PikPak took."""
+        await ow.session.execute(update(Torrent).values(downloaded=True, pikpak_cloud_path=self.SENT_TO))
+        await ow.session.commit()
+
+    @staticmethod
+    async def named(ow: Mover) -> list[str]:
+        return [t.pikpak_cloud_path for t in await ow.rows(Torrent)]
+
+    @pytest.mark.parametrize("changes, folder", [
+        ({"season": 2}, "Bangumi-dev/Show/Season 2"),
+        ({"official_title": "Renamed"}, "Bangumi-dev/Renamed/Season 1"),
+        ({"year": "2026"}, "Bangumi-dev/Show (2026)/Season 1"),
+    ])
+    async def test_every_download_of_a_moved_show_names_its_new_folder(self, ow, monkeypatch, changes, folder):
+        monkeypatch.setattr(settings.downloader, "path", LIBRARY.strip("/"))
+        old = await self.bound(ow, 3)
+        await ow.arrive(old, number=4)
+        await self.sent(ow)
+
+        assert (await ow.edit(old.torrent, **changes)).status_code == 202
+        assert await self.named(ow) == [self.SENT_TO] * 2
+        await ow.settle()
+
+        assert [op.state for op in await ow.relocates()] == [OpState.COMMITTED]
+        assert await self.named(ow) == [folder] * 2
+
+    async def test_one_sent_before_an_edit_that_moved_no_file_follows_the_next_move(self, ow):
+        torrent = await ow.torrent("[A] Show - 03 [1080p].mkv", length=700)
+        attempt = await ow.complete(torrent, {"[A] Show - 03 [1080p].mkv": (700, MKV)})
+        await self.sent(ow)
+        assert (await ow.edit(torrent, season=2)).status_code == 200
+        await ow.tidy_attempt(attempt)
+        assert ow.names(SEASON_2) == ["Show S02E03.mkv"]
+
+        assert (await ow.edit(torrent, season=3)).status_code == 202
+        await ow.settle()
+
+        assert ow.names(f"{LIBRARY}/Show/Season 3") == ["Show S03E03.mkv"]
+        assert await self.named(ow) == ["Bangumi-dev/Show/Season 3"]
+
+    async def test_an_old_download_of_a_moved_show_reads_missing_only_once_its_video_is_gone(self, ow, monkeypatch):
+        """Its task names a folder, so its files are looked for by name, and
+        ``Show - 03`` is not the name of ``Show S02E03.mkv``."""
+        await self.bound(ow, 3)
+        await self.sent(ow)
+        (row,) = await ow.rows(Torrent)
+        card = row.bangumi_id
+        task = {"id": "task", "phase": "PHASE_TYPE_COMPLETE", "name": row.name, "file_name": "[A] Show - 03",
+                "params": {"url": f"magnet:?xt=urn:btih:{row.hash}"}}
+
+        async def none_in(path, raise_on_error=False):
+            return []
+
+        async def files_in(path, raise_on_error=False):
+            return [TorrentFile(name, 700, name) for name in ow.names(path)]
+
+        pikpak = PikPakDownloader.__new__(PikPakDownloader)
+        pikpak._drive = ow.drive
+        pikpak._tasks = SimpleNamespace(get_all=AsyncMock(return_value=[task]))
+        pikpak._fs = SimpleNamespace(invalidate_path_cache=lambda: None, list_files_in_folder=none_in,
+                                     list_direct_files_in_folder=files_in)
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _settings: pikpak)
+
+        async def status() -> str:
+            async with ow.session.begin():
+                (shown,) = await torrent_status.bangumi_torrent_status(ow.session, card)
+            return shown["status"]
+
+        assert await status() == "completed"
+        (row,) = await ow.rows(Torrent)
+        assert (await ow.edit(row, season=2)).status_code == 202
+        await ow.settle()
+        assert ow.names(SEASON_2) == ["Show S02E03.mkv"]
+        assert await status() == "archived"
+
+        await ow.session.execute(update(CloudFile).values(seen=Seen.CONFIRMED_GONE))
+        await ow.session.commit()
+        assert await status() == "missing"
 
 
 class TestOffsetShift:

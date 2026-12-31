@@ -75,10 +75,15 @@ class _Ledger:
         """The downloader's answer that speaks for the torrent. A complete
         download whose root PikPak no longer has says nothing when that root
         was only the folder it arrived in, or when the library has the video
-        of another download of the torrent."""
+        of another download of the torrent. For a torrent from before the
+        ledger PikPak's files are matched by name, which a new season or
+        offset changes: one not found says nothing when the library has its
+        video, known by its file ID."""
         attempt = self.attempt(torrent)
         if attempt is None:
-            return by_key.get(torrent.hash.lower()) if torrent.hash else None
+            online = by_key.get(torrent.hash.lower()) if torrent.hash else None
+            lost = online is not None and online.state in CLOUD_BROKEN_STATES
+            return None if lost and torrent.id in self.library else online
         if torrent.id not in self.tracked:
             return None
         online = by_key.get(self.tracked[torrent.id].key)
