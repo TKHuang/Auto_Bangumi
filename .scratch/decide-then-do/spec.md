@@ -136,4 +136,6 @@ What the owner decided lives only inside one HTTP request. The request changes t
 - A release the owner removed from qBittorrent by hand and then collects without a card still has two rows.
 - A switch that retires a release within five minutes of two adds of it does not know of the late one.
 - After the naming method is changed from `advance` to `pn`, an episode that was switched to keeps its old title in the name.
+- A row an older program marked downloaded without ever learning its info-hash: AutoBangumi cannot tell which torrent it is, so deleting its card with the files leaves that torrent in qBittorrent.
+- An undo of a merge downloads nothing again. A card whose release was replaced since counts the episode as missing, and the owner downloads it.
 - With qBittorrent nothing says that a file went from the disk. The homepage counts it until something looks: another release of the episode, an edit, "rename again".
