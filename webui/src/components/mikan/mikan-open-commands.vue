@@ -2,7 +2,8 @@
 import type { MikanOpenCommand } from '#/mikan';
 
 /** What the owner asked of Mikan and is not finished yet, and who ends it.
- * One that no longer finishes by itself can be taken off the list. */
+ * One that no longer finishes by itself, or takes long, can be taken off the
+ * list. */
 const props = withDefaults(
   defineProps<{
     commands: MikanOpenCommand[];
@@ -39,7 +40,14 @@ function whatOf(command: MikanOpenCommand): string {
   });
 }
 
+function endedByOwner(command: MikanOpenCommand): boolean {
+  return !command.finishes_itself || command.takes_long;
+}
+
 function nextOf(command: MikanOpenCommand): string {
+  if (command.finishes_itself && command.takes_long) {
+    return t('mikan.open.takes_long');
+  }
   if (command.in_force_here) {
     return command.finishes_itself
       ? t('mikan.open.checks_once_more')
@@ -63,11 +71,11 @@ function nextOf(command: MikanOpenCommand): string {
       v-for="c in commands"
       :key="c.id"
       class="open__item"
-      :class="{ 'open__item--warn': !c.finishes_itself }"
+      :class="{ 'open__item--warn': endedByOwner(c) }"
     >
       <span class="open__what">{{ whatOf(c) }}</span>
       <span>{{ nextOf(c) }}</span>
-      <template v-if="!c.finishes_itself">
+      <template v-if="endedByOwner(c)">
         <span>{{ $t('mikan.open.stop_means') }}</span>
         <ab-action-button
           size="sm"

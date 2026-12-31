@@ -73,10 +73,12 @@ now.
   that one last, so the command is sent again. Without one Mikan never did
   it, and the command goes.
 
-Anything else says nothing, and the command waits. A command of another login
-waits too: no login ever gets its id again, so the owner ends it, with a newer
-one or by taking it off the list (``stop_following``). ``open_commands`` lists
-for the WebUI what is not finished.
+Anything else says nothing, and the command waits. The older it is, the less
+often Mikan is asked about it (``_due``), and after ``TAKES_LONG`` the owner
+may take it off the list (``stop_following``) while AutoBangumi goes on
+looking. A command of another login waits too: no login ever gets its id
+again, so the owner ends it, with a newer one or off the list.
+``open_commands`` lists for the WebUI what is not finished.
 
 A feed's cards must be exactly the ones the user confirmed, by
 ``CardIdentity.key`` (409 with a new confirmation otherwise).
@@ -339,10 +341,24 @@ NEVER_DONE_AFTER = timedelta(minutes=5, seconds=SEND_LIMIT)
 """How long after ``sent_at`` a request may still arrive at Mikan: until 5
 minutes after the last moment it can have left."""
 
+TAKES_LONG = timedelta(minutes=30)
+"""How old a command is when the owner may end it although its login works.
+Any page of Mikan that says something ends it long before."""
+
+EVERY_TICK_FOR = timedelta(minutes=10)
+"""How old a command is when Mikan is no longer asked about it on every tick."""
+
+LONGEST_PAUSE = timedelta(hours=1)
+"""The most time between two looks at Mikan about one command."""
+
 _shows = KeyedLocks()
 _running: set[int] = set()
 """The commands whose request still runs in this process: it does their
 local half, and ``finish_commands`` leaves them to it."""
+
+_looked: dict[int, datetime] = {}
+"""When ``finish_commands`` last asked Mikan about a command. A restart
+forgets it and looks once more."""
 
 
 def _one_show(mikan_bangumi_id: int):
@@ -360,6 +376,18 @@ def _may_arrive(sent_at: Optional[datetime], at: datetime) -> bool:
     """A request sent at ``sent_at`` and never answered may arrive at Mikan
     at ``at`` or later."""
     return sent_at is not None and sent_at > at - NEVER_DONE_AFTER
+
+
+def _due(command: OpenCommand, at: datetime) -> bool:
+    """Mikan is to be asked about it at ``at``: on every tick at first, then
+    once a tenth of its age passed since the last look. A look may log in
+    again, so a command Mikan never says anything about must not cost one a
+    minute for ever."""
+    last, age = _looked.get(command.id), at - command.created_at
+    if last is None or age < EVERY_TICK_FOR:
+        return True
+    # abs: the clock may have been set back since.
+    return abs(at - last) >= min(age / 10, LONGEST_PAUSE)
 
 
 _DID_ZH = {MikanWanted.SUBSCRIBED: "订阅", MikanWanted.UNSUBSCRIBED: "退订"}
@@ -654,8 +682,8 @@ async def _do_here(
         logger.exception("[Subscription] The local half of Mikan command %s failed", command.id)
         raise _did(
             command, "local_failed", 500,
-            f"saving it here failed ({type(exc).__name__}). AutoBangumi tries again by itself every minute.",
-            f"在这里保存失败（{type(exc).__name__}）。AutoBangumi 每分钟会自动重试。",
+            f"saving it here failed ({type(exc).__name__}). AutoBangumi tries again by itself.",
+            f"在这里保存失败（{type(exc).__name__}）。AutoBangumi 会自动重试。",
             pending_bangumi_ids=_card_ids(command),
         ) from None
     return {**result, **(await finish_feeds_of(session, owed)).data()}
@@ -785,19 +813,21 @@ async def _as_the_owner_saw(session: AsyncSession, account: MikanAccountClient, 
 
 async def finish_commands(session: AsyncSession, account: MikanAccountClient) -> None:
     """Finish the commands no request is working on any more, by what Mikan
-    shows this login now (module docstring). What Mikan does not say, and
-    what a file operation still holds, waits for the next call."""
+    shows this login now (module docstring). What Mikan does not say waits
+    until it is ``_due`` again, and what a file operation still holds for the
+    next call."""
     async with serialized(session):
-        login_id = account.login_id
+        at, login_id = _now(), account.login_id
         commands = MikanCommandRepository(session)
-        await commands.forget_requests(_now() - NEVER_DONE_AFTER)
+        await commands.forget_requests(at - NEVER_DONE_AFTER)
         waiting = [
             command for command in await commands.list()
-            if command.login_id == login_id and command.id not in _running
+            if command.login_id == login_id and command.id not in _running and _due(command, at)
             and not (_drops_files(command) and await held_answer(session, _card_ids(command)))
         ]
         await session.commit()
     for command in waiting:
+        _looked[command.id] = at
         try:
             await _finish(session, account, command)
         except (MikanAccountError, ServiceError) as exc:
@@ -843,6 +873,8 @@ async def open_commands(session: AsyncSession, account: MikanAccountClient) -> l
     - ``finishes_itself``: AutoBangumi goes on without the owner; False: the
       login it was asked under is gone or does not work, so the owner ends
       it: with their next choice for the show, or with ``stop_following``.
+    - ``takes_long``: it is still open after ``TAKES_LONG``, so the owner may
+      end it too.
     - ``in_force_here``: the local half is done, and Mikan is only checked
       once more.
     - ``asks_again``: Mikan did an older opposite request or may still do
@@ -861,6 +893,7 @@ async def open_commands(session: AsyncSession, account: MikanAccountClient) -> l
             "wanted": command.wanted.value,
             "bangumi_ids": _card_ids(command),
             "finishes_itself": _finishes_itself(account, command),
+            "takes_long": _takes_long(command),
             "in_force_here": command.state is MikanCommandState.IN_FORCE,
             "asks_again": any(request.wanted is not command.wanted for request in older),
         })
@@ -872,13 +905,20 @@ def _finishes_itself(account: MikanAccountClient, command: OpenCommand) -> bool:
         account.snapshot().state == "logged_in" and account.login_id == command.login_id)
 
 
+def _takes_long(command: OpenCommand) -> bool:
+    return command.id not in _running and _now() - command.created_at >= TAKES_LONG
+
+
 async def stop_following(session: AsyncSession, account: MikanAccountClient, command_id: int) -> None:
-    """The owner takes a command that no longer finishes by itself off the
-    list: it ends, and nothing else changes here or on Mikan. One that is
-    over already stays so (an id is never used again)."""
+    """The owner takes a command that no longer finishes by itself, or takes
+    long, off the list: it ends, and nothing else changes here or on Mikan.
+    One that is over already stays so (an id is never used again)."""
     async with serialized(session):
         commands = MikanCommandRepository(session)
-        if any(c.id == command_id and _finishes_itself(account, c) for c in await commands.list()):
+        if any(
+            c.id == command_id and _finishes_itself(account, c) and not _takes_long(c)
+            for c in await commands.list()
+        ):
             raise ServiceError(
                 409, "still_followed",
                 "AutoBangumi still finishes this change by itself, so it stays on the list. Nothing was changed.",

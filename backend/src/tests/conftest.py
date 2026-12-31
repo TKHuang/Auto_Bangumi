@@ -74,6 +74,14 @@ def nothing_sent_to_qbittorrent_yet(monkeypatch):
     monkeypatch.setattr(qbittorrent, "_known", frozenset())
 
 
+@pytest.fixture(autouse=True)
+def mikan_not_looked_at_yet(monkeypatch):
+    """Each test's Mikan commands count from 1 again."""
+    from module.services import subscription
+
+    monkeypatch.setattr(subscription, "_looked", {})
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     loop = asyncio.get_event_loop_policy().new_event_loop()

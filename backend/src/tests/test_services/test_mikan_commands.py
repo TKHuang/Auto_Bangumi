@@ -114,10 +114,15 @@ class World:
                 with checked_entry("job mikan_commands"):
                     await subscription.finish_commands(session, self.account)
 
+    @staticmethod
+    def at(**time):
+        """That much time later."""
+        now = subscription._now
+        return patch.object(subscription, "_now", lambda: now() + timedelta(**time))
+
     async def later(self, **time) -> None:
         """A tick after that much time."""
-        now = subscription._now
-        with patch.object(subscription, "_now", lambda: now() + timedelta(**time)):
+        with self.at(**time):
             await self.tick()
 
     async def open(self) -> list[dict]:
@@ -1070,6 +1075,73 @@ async def test_a_page_without_the_subgroup_says_nothing(world):
 
     assert (await world.cards())[12] == ON
     assert [c["bangumi_ids"] for c in await world.open()] == [[12]]
+
+
+async def _asked_of_a_page_without_the_subgroup(world: World) -> dict:
+    """An unsubscribe with no answer, of a subgroup Mikan's page does not
+    name: no look at Mikan ever ends it."""
+    world.on_answer = _lost
+    async with world.session() as session:
+        await _rule(session, 12, rss_id=1, subgroup=999, hashes=("c" * 40,), series_id=10)
+    with pytest.raises(ServiceError):
+        await unsubscribe_card(world, 12, keep=True)
+    world.on_answer = None
+    (still_open,) = await world.open()
+    return still_open
+
+
+async def test_mikan_is_asked_ever_more_rarely_about_what_it_does_not_say(world):
+    """Each look reads the page and may log in again: 1440 a day before."""
+    await _asked_of_a_page_without_the_subgroup(world)
+
+    async def looks(minutes: range) -> int:
+        asked = len(world.site.calls)
+        for minute in minutes:
+            await world.later(minutes=minute)
+        return len(world.site.calls) - asked
+
+    assert await looks(range(1, 10)) == 9, "at first on every tick"
+    assert await looks(range(10, 180)) <= 35
+    assert await looks(range(1440, 1440 + 180)) == 3, "then once an hour"
+
+    world.start()
+    subscription._looked.clear()
+    assert await looks(range(1700, 1703)) == 1, "a restart looks once"
+
+
+async def test_what_mikan_says_at_last_is_still_done_here(world):
+    await set_up(world, BOTH_ON)
+    world.on_answer = _lost
+    with pytest.raises(ServiceError):
+        await unsubscribe_card(world, keep=False)
+    world.on_answer = None
+    world.site.fail = 503
+    for minute in range(1, 300, 7):
+        await world.later(minutes=minute)
+    assert (await world.cards())[10] == ON and len(await world.open()) == 1
+
+    world.site.fail = None
+    for minute in range(300, 331):
+        await world.later(minutes=minute)
+    assert (await world.cards())[10] == BURIED and await world.open() == []
+
+
+async def test_the_owner_ends_what_mikan_has_not_said_for_long(world):
+    still_open = await _asked_of_a_page_without_the_subgroup(world)
+    assert (still_open["finishes_itself"], still_open["takes_long"]) == (True, False)
+    with pytest.raises(ServiceError) as refused:
+        await stop_following(world, still_open["id"])
+    assert refused.value.error_code == "still_followed"
+
+    with world.at(minutes=31):
+        (still_open,) = await world.open()
+        assert (still_open["finishes_itself"], still_open["takes_long"]) == (True, True)
+        assert await stop_following(world, still_open["id"]) == []
+    asked = len(world.site.calls)
+    await world.later(minutes=60)
+
+    assert len(world.site.calls) == asked and await world.open() == []
+    assert (await world.cards())[12] == ON, "the card stays as it is"
 
 
 @pytest.mark.parametrize("header", [{"age": "30"}, {"cf-cache-status": "HIT"}])

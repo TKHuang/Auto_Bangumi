@@ -30,7 +30,8 @@
 (*   Age        NEVER_DONE_AFTER passed: a POST is no longer on its way    *)
 (*   Sweep      `forget_requests`                                          *)
 (*   Dismiss    `stop_following`: the owner takes a command whose login    *)
-(*              does not work any more off the list                        *)
+(*              does not work any more, or that is open for long, off the  *)
+(*              list. The model has no time, so "for long" is any moment   *)
 (*   Restart    the process dies: every request and look is gone           *)
 (*                                                                         *)
 (* A command that is over stays as a row while its POST may still arrive,  *)
@@ -47,7 +48,8 @@
 (* list; or Mikan left a subgroup of a show the owner unsubscribed whole.  *)
 (*                                                                         *)
 (* A subgroup in Beside stands for a whole show with another subgroup of   *)
-(* it subscribed: without the whole show, its page says "partly".          *)
+(* it subscribed: without the whole show, its page says "partly". One in   *)
+(* Silent is on no page of Mikan any more, or Mikan never answers for it.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -63,7 +65,9 @@ CONSTANTS
     PartlyTold,        \* the finisher reads "partly" as what it is; FALSE: as a page
                        \* that does not say
     Dismissable,       \* the owner can take a command of a dead login off the list
+    LongDismissable,   \* and one that is open for long, although its login works
     Beside,            \* see above
+    Silent,            \* see above
     CardChecked,       \* it checks the card's identity and version; FALSE: its id
     ArrivalOrder,      \* the turns that write commands run in the order of the clicks
     IdsReused,         \* SQLite hands a deleted card's id to the next card
@@ -120,8 +124,8 @@ Cmd(n) == CHOOSE c \in cmds : c.req = n
 Saw(s) == IF remote[s] = "unsub" /\ s \in Beside THEN "partly" ELSE remote[s]
 Running(n) == reqs[n].phase \in {"asked", "sending", "answered", "turn"}
 Usable(c) == loggedIn /\ c.login = login
-CanLook(c) == Usable(c) /\ (PartlyTold \/ Saw(c.sub) # "partly")
-CanDismiss(c) == Dismissable /\ ~Usable(c)
+CanLook(c) == Usable(c) /\ c.sub \notin Silent /\ (PartlyTold \/ Saw(c.sub) # "partly")
+CanDismiss(c) == Dismissable /\ (LongDismissable \/ ~Usable(c))
 \* The turn of a local half is open: no other queue turn runs.
 QueueBusy == \E i \in Reqs : reqs[i].phase = "turn"
 

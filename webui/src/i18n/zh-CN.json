@@ -144,7 +144,7 @@
       "yes_btn": "是",
       "episode_versions": "剧集版本",
       "relocating_note": "后台正在依序把这部番的文件搬到第 {season} 季文件夹（已完成 {done}/{total} 步）。搬完，或在「需要处理」里退回后，才能再改标题、年份、季度和偏移。",
-      "read_owed_note": "还没有读到这部番自己的订阅源，所以可能缺少剧集。只要番剧处于启用状态，RSS 刷新就会去读取。",
+      "read_owed_note": "还没有读到这部番自己的订阅源，所以可能缺少剧集。只要番剧和它自己的 RSS 没有停用，RSS 刷新就会去读取。",
       "check_old_videos": "先确认旧视频"
     },
     "relocating": {
@@ -962,13 +962,14 @@
       "unsubscribed": "退订「{title}」（{group}）还没有处理完。",
       "subgroup": "字幕组 {id}",
       "whole_show": "全部字幕组",
-      "finishes_itself": "AutoBangumi 每分钟会查看一次 Mikan：Mikan 已处理的话，这里会自动处理完；Mikan 没有处理的话，这里什么都不会变。",
+      "finishes_itself": "AutoBangumi 会持续查看 Mikan：Mikan 已处理的话，这里会自动处理完；Mikan 没有处理的话，这里什么都不会变。",
+      "takes_long": "这次变更拖得比较久：Mikan 一直没有给出明确的结果，或者卡片的文件还在搬移。AutoBangumi 会继续自动处理，但查看 Mikan 的间隔会越来越长，最后最多每小时一次。",
       "needs_you": "当时的 Mikan 登录已退出或失效，AutoBangumi 无法自动处理完。请用那个账号重新登录 Mikan，再对这部番订阅或退订一次。",
       "subscribed_here": "你已订阅「{title}」（{group}），这里已经生效。",
       "unsubscribed_here": "你已退订「{title}」（{group}），这里已经生效。",
       "checks_once_more": "之前对这部番的一次变更没有收到 Mikan 的回应，可能还会到达 Mikan。几分钟后它不会再到达时，AutoBangumi 会再查看一次 Mikan；如果这次的操作被它改掉了，会重新向 Mikan 提出。",
       "cannot_check": "之前对这部番的一次变更没有收到 Mikan 的回应，可能会在 Mikan 改掉这次的操作。当时的 Mikan 登录已退出或失效，AutoBangumi 无法查看。请用那个账号重新登录 Mikan，再对这部番订阅或退订一次。",
-      "asks_again": "AutoBangumi 每分钟会查看一次 Mikan：Mikan 已处理的话，这里会自动处理完。之前对这部番的一次变更可能也到达了 Mikan：如果几分钟后 Mikan 仍没有这次的变更，AutoBangumi 会重新向 Mikan 提出。",
+      "asks_again": "AutoBangumi 会持续查看 Mikan：Mikan 已处理的话，这里会自动处理完。之前对这部番的一次变更可能也到达了 Mikan：如果几分钟后 Mikan 仍没有这次的变更，AutoBangumi 会重新向 Mikan 提出。",
       "stop_means": "也可以把它移出列表：之后 AutoBangumi 不再跟进这次变更。卡片保持现状，Mikan 与卡片可能不一致。",
       "stop": "移出列表"
     },

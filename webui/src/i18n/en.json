@@ -144,7 +144,7 @@
       "yes_btn": "Yes",
       "episode_versions": "Episode versions",
       "relocating_note": "Moving this show's files to Season {season} in the background ({done}/{total} steps done). Title, year, season and offset can be edited again once the move finishes or is rolled back under Needs you.",
-      "read_owed_note": "This show's own feed has not been read yet, so episodes may be missing. An RSS refresh reads it while the show is enabled.",
+      "read_owed_note": "This show's own feed has not been read yet, so episodes may be missing. An RSS refresh reads it, unless the show or its own RSS is disabled.",
       "check_old_videos": "Confirm the old videos"
     },
     "relocating": {
@@ -962,13 +962,14 @@
       "unsubscribed": "Unsubscribing “{title}” ({group}) is not finished yet.",
       "subgroup": "subgroup {id}",
       "whole_show": "all subgroups",
-      "finishes_itself": "AutoBangumi checks Mikan every minute: once Mikan shows it done, it finishes here by itself; if Mikan never did it, nothing changes here.",
+      "finishes_itself": "AutoBangumi keeps checking Mikan: once Mikan shows it done, it finishes here by itself; if Mikan never did it, nothing changes here.",
+      "takes_long": "This is taking long: Mikan gives no clear answer, or the files of the card are still being moved. AutoBangumi goes on by itself, but asks Mikan less and less often, in the end at most once an hour.",
       "needs_you": "The Mikan login it was asked under is gone or no longer works, so AutoBangumi cannot finish it. Log in to Mikan with that account, then subscribe or unsubscribe the show again.",
       "subscribed_here": "You subscribed “{title}” ({group}). That holds here.",
       "unsubscribed_here": "You unsubscribed “{title}” ({group}). That holds here.",
       "checks_once_more": "An older change of this show got no answer from Mikan and may still reach it. A few minutes later, when it no longer can, AutoBangumi checks Mikan once more and asks it again if the older change undid this one.",
       "cannot_check": "An older change of this show got no answer from Mikan and may undo this one there. The Mikan login this was asked under is gone or no longer works, so AutoBangumi cannot check. Log in to Mikan with that account, then subscribe or unsubscribe the show again.",
-      "asks_again": "AutoBangumi checks Mikan every minute: once Mikan shows it done, it finishes here by itself. An older change of this show may have reached Mikan too: if Mikan does not have this one after a few minutes, AutoBangumi asks it again.",
+      "asks_again": "AutoBangumi keeps checking Mikan: once Mikan shows it done, it finishes here by itself. An older change of this show may have reached Mikan too: if Mikan does not have this one after a few minutes, AutoBangumi asks it again.",
       "stop_means": "Or take it off this list: AutoBangumi then no longer follows this change. The card stays as it is, and Mikan and the card may differ.",
       "stop": "Take off the list"
     },

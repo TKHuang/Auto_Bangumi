@@ -106,6 +106,7 @@ function open(over: Partial<MikanOpenCommand> = {}): MikanOpenCommand {
     wanted: 'unsubscribed',
     bangumi_ids: [12],
     finishes_itself: true,
+    takes_long: false,
     in_force_here: false,
     asks_again: false,
     ...over,
@@ -312,6 +313,23 @@ describe('mikan-expand with a change that is not finished', () => {
     expect(wrapper.find('[data-testid="mikan-open-commands"]').exists()).toBe(
       false
     );
+  });
+
+  it('lets the owner end a change Mikan has not settled for long', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    const wrapper = mountExpand(1);
+    const account = useMikanAccountStore();
+    account.status = status(open({ id: 9, takes_long: true }));
+    await flushPromises();
+
+    const text = wrapper.get('[data-testid="mikan-open-commands"]').text();
+    expect(text).toContain('at most once an hour');
+    expect(text).toContain('no longer follows this change');
+    expect(text).not.toContain('Log in to Mikan');
+    stopFollowing.mockResolvedValueOnce(status());
+    await wrapper.get('[data-testid="mikan-stop-following"]').trigger('click');
+    await flushPromises();
+    expect(stopFollowing).toHaveBeenLastCalledWith(9);
   });
 
   it('says a choice holds here while an older change may still reach Mikan', async () => {

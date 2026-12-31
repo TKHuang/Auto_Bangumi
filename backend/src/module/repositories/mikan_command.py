@@ -29,6 +29,7 @@ class OpenCommand:
     state: MikanCommandState
     local: dict[str, Any]
     sent_at: Optional[datetime]
+    created_at: datetime
     first: bool = False
     """It took the place of no older choice that Mikan did or may have done.
     Only the turn that opens it can tell."""
@@ -41,7 +42,7 @@ class OpenCommand:
     def of(cls, row: MikanCommand, *, first: bool = False) -> "OpenCommand":
         return cls(
             row.id, row.login_id, row.mikan_bangumi_id, row.mikan_subgroup_id, MikanWanted(row.wanted),
-            MikanCommandState(row.state), json.loads(row.local), row.sent_at, first,
+            MikanCommandState(row.state), json.loads(row.local), row.sent_at, row.created_at, first,
         )
 
 

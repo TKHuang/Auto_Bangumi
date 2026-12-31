@@ -35,6 +35,9 @@ export interface MikanOpenCommand {
   /** False: its Mikan login is gone or does not work, so only the owner
    * ends it: with a next choice for the show, or by taking it off the list. */
   finishes_itself: boolean;
+  /** Still open after half an hour, so the owner may take it off the list
+   * although AutoBangumi goes on. */
+  takes_long: boolean;
   /** Done here. An older opposite change may still reach Mikan, so Mikan is
    * checked once more after that. */
   in_force_here: boolean;
