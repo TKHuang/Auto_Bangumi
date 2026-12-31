@@ -132,3 +132,8 @@ What the owner decided lives only inside one HTTP request. The request changes t
 - The Mikan gaps the owner accepted (`docs/agents/mikan.md`). I3 and I5 were closed by section G.
 - The PikPak drive's own accepted gap: a task PikPak resumes after it read as stopped.
 - qBittorrent 4.x cannot list a folder, so a file the owner put there by hand under an official name is not seen; a rename onto it overwrites it. For the same reason a switch that would delete the old file is refused there (`cannot_see_disk`), automatic ones too: nothing shows that the new file is still on the disk. 5.0 and later are safe.
+- What needs two independent events within the same few seconds. Each is named where the rule it is an exception to stands: `docs/agents/downloader.md`, `docs/agents/episode-versions.md`, `docs/agents/card-status.md`.
+- A release the owner removed from qBittorrent by hand and then collects without a card still has two rows.
+- A switch that retires a release within five minutes of two adds of it does not know of the late one.
+- After the naming method is changed from `advance` to `pn`, an episode that was switched to keeps its old title in the name.
+- With qBittorrent nothing says that a file went from the disk. The homepage counts it until something looks: another release of the episode, an edit, "rename again".
