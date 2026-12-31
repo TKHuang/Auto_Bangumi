@@ -409,7 +409,8 @@ async def test_an_activation_whose_filter_leaves_nothing_stays_active_when_read_
     assert site.asked[asked:].count(row.rss_link) == 1, "only the feed itself is read again"
 
 
-async def test_a_new_feed_whose_first_read_fails_is_added_and_read_later(desk, site, api):
+async def _added_but_unread(desk, site, api):
+    """A new feed whose first read got no answer; the torrent it lists."""
     first = release(desk, 1)
     site.feeds[FEED] = [first]
     site.fail(TimeoutError())
@@ -425,10 +426,46 @@ async def test_a_new_feed_whose_first_read_fails_is_added_and_read_later(desk, s
         answer = await api.post("/rss/add", json={"url": FEED, "name": "Show", "aggregate": False})
     assert answer.status_code == 200 and "RSS added" in answer.json()["msg_en"]
     assert "could not be read yet" in answer.json()["msg_en"]
+    return first
+
+
+async def test_a_new_feed_whose_first_read_fails_is_added_and_read_later(desk, site, api):
+    first = await _added_but_unread(desk, site, api)
 
     await later(desk)
     await desk.agree()
     assert set(desk.client.torrents) == {first.hash}
+
+
+async def test_a_feed_the_owner_disabled_waits_with_the_first_read_it_owes(desk, site, api):
+    first = await _added_but_unread(desk, site, api)
+    feed = await desk.one(RSSItem)
+    with checked_entry("api: disable"):
+        assert (await api.patch(f"/rss/disable/{feed.id}")).status_code == 200
+    asked = len(site.asked)
+
+    await later(desk)
+    assert FEED not in site.asked[asked:] and desk.client.torrents == {}
+    assert (await desk.one(Bangumi)).read_owed and await desk.rows(Torrent) == []
+
+    with checked_entry("api: enable"):
+        assert (await api.post("/rss/enable/many", json=[feed.id])).status_code == 200
+    await later(desk)
+    await desk.agree()
+    assert set(desk.client.torrents) == {first.hash}
+
+
+async def test_a_disabled_feed_the_owner_refreshes_gets_its_first_read(desk, site, api):
+    await _added_but_unread(desk, site, api)
+    feed = await desk.one(RSSItem)
+    with checked_entry("api: disable"):
+        await api.patch(f"/rss/disable/{feed.id}")
+
+    with checked_entry("api: refresh"):
+        assert (await api.post(f"/rss/refresh/{feed.id}")).status_code == 200
+
+    assert (await desk.one(Bangumi)).read_owed is None
+    assert len(await desk.rows(Torrent)) == 1
 
 
 # -------------------------------------------------- 2: download it again

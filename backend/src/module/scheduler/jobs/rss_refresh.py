@@ -11,8 +11,8 @@ Flow per RSS feed:
        - Mikan enrichment (resolve → create bangumi + torrent)
        - pending queue for unresolvable items
   4. After all feeds, once, read the own feed of each card that still owes
-     the first read since it was subscribed or activated
-     (``_finish_first_reads``).
+     the first read since it was subscribed or activated, unless the owner
+     disabled that own feed (``_finish_first_reads``).
   5. Then, whether any feed was read or not, send every torrent that waits:
      a re-download the owner queued is sent even while the only feed is
      disabled or cannot be read.
@@ -327,13 +327,14 @@ async def _run_eps_completion(
             )
 
 
-async def _finish_first_reads(session: AsyncSession, downloader) -> None:
+async def _finish_first_reads(session: AsyncSession, downloader, rss_id: int | None = None) -> None:
     """Read the own feed of every card that is on and still owes the first
     read of it (``Bangumi.read_owed``): the subscribe or activation that saved
-    the card was cut short, or its feed gave no answer. A card whose feed is
+    the card was cut short, or its feed gave no answer. An own feed that is
+    disabled is read only when the owner refreshes it (``rss_id``). A card whose feed is
     being subscribed now is left to that. One that cannot be read stays owed
     for the next refresh."""
-    owing = await BangumiRepository(session).owing_a_read()
+    owing = await BangumiRepository(session).owing_a_read(rss_id)
     await session.commit()
     for card_id, feed_id in owing:
         reservation = None if feed_id is None else await shared_rss_locks().try_acquire(feed_id)
@@ -532,7 +533,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
             except Exception as exc:
                 await session.rollback()
                 failed = exc
-            await _finish_first_reads(session, downloader)
+            await _finish_first_reads(session, downloader, rss_id)
             await _trigger_downloads(session, downloader)
             await session.commit()
             if failed is not None:

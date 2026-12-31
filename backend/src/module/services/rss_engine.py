@@ -56,8 +56,8 @@ _CHANGED = BackfillResult(
 _NOT_FOUND = BackfillResult(ok=False, message="Bangumi not found", message_zh="找不到该番剧。")
 _UNREAD_YET = BackfillResult(
     ok=False, unread=True,
-    message="Its feed could not be read yet; an RSS refresh reads it again, while the bangumi is enabled.",
-    message_zh="暂时无法读取它的订阅源；只要番剧处于启用状态，之后的 RSS 刷新会再读一次。",
+    message="Its feed could not be read yet; an RSS refresh reads it again, unless the bangumi or its own RSS is disabled.",
+    message_zh="暂时无法读取它的订阅源；只要番剧和它自己的 RSS 没有停用，之后的 RSS 刷新会再读一次。",
 )
 _STOPPED = BackfillResult(
     ok=False,

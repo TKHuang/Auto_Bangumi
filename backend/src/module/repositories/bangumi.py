@@ -8,6 +8,7 @@ from sqlalchemy.orm import contains_eager, joinedload
 
 from module.domain.models.bangumi import Bangumi, ReadOwed
 from module.domain.models.merge_history import BangumiMergeHistory
+from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.repositories.batching import in_chunks
 from module.repositories.exceptions import ConcurrentModificationError
@@ -362,13 +363,21 @@ class BangumiRepository:
         await self.session.flush()
         return True, "Bangumi activated successfully"
 
-    async def owing_a_read(self) -> list[tuple[int, Optional[int]]]:
+    async def owing_a_read(self, asked: Optional[int] = None) -> list[tuple[int, Optional[int]]]:
         """The cards that are on and whose own feed is still to be read for
-        the first time (``read_owed``), each with its feed's ID."""
+        the first time (``read_owed``), each with its feed's ID. When the
+        owner disabled that own feed the card waits until it is on again,
+        unless it is the one they ``asked`` to refresh. A disabled aggregate
+        feed only brings no new cards: those it brought have feeds of their
+        own."""
         rows = await self.session.execute(
-            select(Bangumi.id, Bangumi.rss_id).where(
+            select(Bangumi.id, Bangumi.rss_id)
+            .outerjoin(RSSItem, RSSItem.id == Bangumi.rss_id)
+            .where(
                 Bangumi.read_owed.is_not(None), Bangumi.active == True,  # noqa: E712
                 Bangumi.deleted == False, Bangumi.pending_review == False,  # noqa: E712
+                or_(Bangumi.rss_id.is_(None), RSSItem.aggregate == True,  # noqa: E712
+                    RSSItem.enabled == True, RSSItem.id == asked),  # noqa: E712
             ).order_by(Bangumi.id))
         return [(card, feed) for card, feed in rows]
 
