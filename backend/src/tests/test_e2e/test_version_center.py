@@ -667,7 +667,7 @@ class TestConflicts:
 
         assert resp.status_code == 200 and resp.json()["data"]["removal"] == "done"
         [sent] = mock_dl.torrents_delete.call_args_list
-        assert sent.args == ({"5" * 40: (f"{SEASON}/[Other] Show - 06 [1080p].mp4",)},)
+        assert sent.args == ({"5" * 40: (f"{SEASON}/[Other] Show - 06 [1080p].mp4",)}, {"5" * 40: (SEASON,)})
         with Session(sync_engine) as s:
             member = s.get(SlotMember, ids["held0"])
             assert member.file_state == MemberFileState.TRASHED and member.hold_reason is None

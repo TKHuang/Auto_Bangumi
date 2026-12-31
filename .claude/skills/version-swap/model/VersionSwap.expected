@@ -1,6 +1,7 @@
 TypeOK pass
 OneActiveNamed pass
 DownloadBeforeDelete pass
+DeletesOnlyTheOld pass
 PinnedNeverAuto pass
 RerunAddsNothing pass
 FailedKeepsTheOld pass
@@ -28,3 +29,4 @@ AskedKeepsTheFile pass
 NothingLeftUnsaid pass
 NeverSaidWhatIsLeft fail
 NeverSameFile fail
+NeverWaitsForADelete fail

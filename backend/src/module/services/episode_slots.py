@@ -31,6 +31,7 @@ import posixpath
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,11 +60,12 @@ from module.domain.models.episode_version import (
     SlotMember,
     SwapTrigger,
 )
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import RenameError, Torrent
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.release_seats import seat_releases
 from module.domain.show_layout import name_after_edit
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
+from module.repositories.torrent import TorrentRepository
 
 if TYPE_CHECKING:
     from module.domain.models.bangumi import Bangumi
@@ -95,6 +97,15 @@ class Candidate:
     @property
     def official_stem(self) -> str:
         return posixpath.splitext(posixpath.basename(self.official_path))[0]
+
+
+@dataclass(frozen=True)
+class GoneRelease:
+    """A release in use whose file nobody finds any more."""
+
+    member_id: int
+    torrent_id: int
+    error: RenameError
 
 
 @dataclass
@@ -216,17 +227,44 @@ async def seat_show(session: AsyncSession, series: Series, method: str, *, by_of
     return True
 
 
+async def lose_release(
+    session: AsyncSession, member_id: int, state: MemberFileState = MemberFileState.MISSING
+) -> None:
+    """Inside a turn: the file of this release was looked for and is gone.
+    The episode goes on without it. No commit."""
+    await questions_over(session, [member_id])
+    await EpisodeVersionRepository(session).lose_file(member_id, state)
+
+
+async def questions_over(session: AsyncSession, member_ids: Collection[int]) -> None:
+    """Inside the turn in which these releases lose their files, before that
+    is written: what waited for the owner's answer because of them is decided
+    again (``EpisodeVersionRepository.end_questions``). No commit."""
+    await TorrentRepository(session).stand_by(await EpisodeVersionRepository(session).end_questions(member_ids))
+
+
+def _held_parse(slot: EpisodeSlot, members: Collection[SlotMember]) -> list[ReleaseFacts]:
+    """The releases whose number the owner is asked about."""
+    return [
+        release_facts(m) for m in members
+        if m.hold_reason is not None and hold_kind(m.hold_reason) is HoldKind.PARSE and m.id != slot.active_member_id
+    ]
+
+
 class SlotPlanner:
     def __init__(self, session: AsyncSession, rules: SwitchRules):
         self.session = session
         self.rules = rules
         self.repo = EpisodeVersionRepository(session)
 
-    async def plan(self, candidates: list[Candidate], sizes: Mapping[str, int]) -> PlanResult:
+    async def plan(
+        self, candidates: list[Candidate], sizes: Mapping[str, int], gone: Mapping[int, GoneRelease] = MappingProxyType({})
+    ) -> PlanResult:
         """Decide every candidate and write members, holds and swaps; commits.
 
         ``sizes`` is the size of the video of each torrent (by info-hash) in
-        the show's folder, read from the downloader before this write.
+        the show's folder, and ``gone`` the releases in use (by slot) that are
+        not there, as read from the downloader before this write.
         """
         result = PlanResult()
         groups: dict[EpisodeKey, list[Candidate]] = defaultdict(list)
@@ -238,12 +276,42 @@ class SlotPlanner:
         members = await self.repo.members_of_slots([slot.id for slot in existing.values()])
         for key, group in groups.items():
             slot = existing.get(key)
-            await self._plan_slot(
-                key, group, sizes, result,
-                slot, members[slot.id] if slot is not None else None,
-            )
+            slot_members = members[slot.id] if slot is not None else None
+            if slot is not None and await self._lose_in_use(slot, slot_members, group, gone.get(slot.id)):
+                slot, slot_members = await self.repo.get_slot(slot.id, fresh=True), None
+            await self._plan_slot(key, group, sizes, result, slot, slot_members)
         await self.session.commit()
         return result
+
+    async def _lose_in_use(
+        self, slot: EpisodeSlot, members: list[SlotMember], group: list[Candidate], gone: Optional[GoneRelease]
+    ) -> bool:
+        """Whether the episode lost its release in use, so that the first one
+        that fits takes it. Not when a switch from it runs or starts now:
+        that takes away what is left of it, as of any it replaces, and says
+        itself what became of the two."""
+        if gone is None or gone.member_id != slot.active_member_id:
+            return False
+        if await self.repo.inflight_swap(slot.id) is not None or await self._replaced_by(slot, members, group):
+            return False
+        await lose_release(self.session, gone.member_id)
+        await TorrentRepository(self.session).lost(gone.torrent_id, gone.error)
+        return True
+
+    async def _replaced_by(self, slot: EpisodeSlot, members: list[SlotMember], group: list[Candidate]) -> bool:
+        """One of these new releases is switched to by itself."""
+        known = {member.torrent_id for member in members}
+        # No member yet, so no id of one.
+        new = {c.torrent_id: replace(c.facts, member_id=-c.torrent_id) for c in group if c.torrent_id not in known}
+        view, waiting = await self.repo.slot_view(slot), _held_parse(slot, members)
+        for candidate in group:
+            facts = new.get(candidate.torrent_id)
+            if facts is None:
+                continue
+            decision = decide(view, facts, [f for f in new.values() if f is not facts] + waiting, self.rules.policy)
+            if isinstance(decision, Replace) and await self._switch_block(candidate, decision) is None:
+                return True
+        return False
 
     async def _plan_slot(
         self,
@@ -340,13 +408,7 @@ class SlotPlanner:
         new_facts = {
             c.torrent_id: replace(c.facts, member_id=members[c.torrent_id].id) for c in undecided
         }
-        held_parse = [
-            release_facts(m)
-            for m in await self.repo.members_of(slot.id)
-            if m.hold_reason is not None
-            and hold_kind(m.hold_reason) is HoldKind.PARSE
-            and m.id != slot.active_member_id
-        ]
+        held_parse = _held_parse(slot, await self.repo.members_of(slot.id))
         view = await self.repo.slot_view(slot)
         decided: set[int] = set()
         for candidate in undecided:

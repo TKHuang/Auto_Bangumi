@@ -32,7 +32,6 @@ from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     EpisodeFile,
-    folder_key,
     sanitize_path_component,
 )
 
@@ -56,11 +55,27 @@ def is_relative(path: str) -> bool:
     return not form.startswith("/") and ":" not in form.split("/")[0]
 
 
+def disk_folder(path: str) -> str:
+    """The folder ``path`` names on qBittorrent's machine, in one form: spaces
+    around the whole path are cut off, as qBittorrent does, and there is no
+    ``.``, ``..``, empty part or slash at the end. Spaces around a folder in it
+    are part of its name, unlike in PikPak (``folder_key``): ``Show`` and
+    `` Show`` are two."""
+    form = posixpath.normpath(one_form(path).strip())
+    return f"/{form.lstrip('/')}" if form.startswith("/") else form
+
+
 def same_folder(one: str, other: str) -> bool:
     """Whether two folders are one. qBittorrent reports them from the root;
     one the settings give relative to its default folder is made whole first
     (``whole_folders`` of the downloader)."""
-    return folder_key(one_form(one)) == folder_key(one_form(other))
+    return disk_folder(one) == disk_folder(other)
+
+
+def folder_holds(folder: str, path: str) -> bool:
+    """Whether ``path`` is ``folder`` or below it, both from the root."""
+    outer, inner = disk_folder(folder), disk_folder(path)
+    return inner == outer or inner.startswith(f"{outer.rstrip('/')}/")
 
 
 def is_video(path: str) -> bool:

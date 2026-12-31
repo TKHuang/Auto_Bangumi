@@ -68,8 +68,8 @@ class RenameStatus(str, enum.Enum):
     Distinct from ``state`` (lifecycle) and ``renamed_at`` (timestamp). The
     renamer transitions through these:
 
-      * ``PENDING``  — to be named. ``renamed_at`` says whether it was named
-                       before: NULL is never; a time is named and playable,
+      * ``PENDING``  — to be named. ``renamed_at`` says whether it is there
+                       to watch: NULL is not; a time is named and playable,
                        but for an older title, season or offset of its rule.
       * ``DONE``     — nothing is left to do: the files are in place under
                        their names, or the release has none any more (a
@@ -113,7 +113,7 @@ class RenameError(str, enum.Enum):
     NOT_HELD = "not_held"  # the downloader has the torrent no more: its file stays where it was
     OWNERS = "owners"  # the downloader has it as a torrent of the owner's own, which nothing touches
     SAME_FILE = "same_file"  # another torrent may have written the same file: nobody can tell whose content it is
-    FILE_GONE = "file_gone"  # the downloader has the torrent, and a video of it is not on the disk any more
+    FILE_GONE = "file_gone"  # the downloader has the torrent, and a video of it is not on the disk
     SHARED = "shared"  # a card of another show has this very torrent and names its files
 
 
@@ -167,7 +167,12 @@ class Torrent(Base, TimestampMixin, VersionMixin):
     )
     """The owner chose this very release, so its rule's filter does not drop it."""
     renamed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    """Since when an episode of it is there to watch; NULL before, and again
+    once the settle finds none of its videos. Of a release of one episode the
+    slot says whether it is the one to watch."""
     renamed_file_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    """How many of its videos have their names: 0 once all of them are gone,
+    NULL while the download was never seen in place (``was_named``)."""
     rename_status: Mapped[RenameStatus] = mapped_column(
         Enum(RenameStatus, values_callable=lambda e: [x.value for x in e]),
         nullable=False,
@@ -190,3 +195,8 @@ class Torrent(Base, TimestampMixin, VersionMixin):
     @validates("hash")
     def _normalize_hash(self, _key: str, value: Optional[str]) -> Optional[str]:
         return normalize_hash(value)
+
+    @property
+    def was_named(self) -> bool:
+        """Its files were in place once, whether any is still there or not."""
+        return self.renamed_at is not None or self.renamed_file_count is not None

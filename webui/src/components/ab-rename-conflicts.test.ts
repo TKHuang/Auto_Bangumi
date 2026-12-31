@@ -50,7 +50,7 @@ describe('files not renamed', () => {
   it.each([
     ['not_held', '下载器里已经没有这个种子'],
     ['owners', '你自己添加的种子'],
-    ['file_gone', '硬盘上已经没有它的视频文件'],
+    ['file_gone', '硬盘上没有它的视频文件'],
     ['shared', '另一部番的卡片也有同一个种子'],
   ])('says why a %s file waits, and speaks of no taken name', (error, text) => {
     const wrapper = mountList([

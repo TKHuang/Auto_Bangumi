@@ -178,7 +178,6 @@ from module.domain.show_layout import same_folder
 from module.domain.torrent_manifest import ManifestError
 from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
-    SUBTITLE_EXTENSIONS,
     TrackedTorrent,
 )
 from module.repositories.bangumi import BangumiRepository
@@ -200,6 +199,7 @@ from module.services.downloader.interface import (
     RenameOutcome,
     RetireOutcome,
 )
+from module.services.episode_slots import lose_release
 
 if TYPE_CHECKING:
     from module.conf import Config
@@ -296,10 +296,6 @@ def _naive(value: Optional[datetime]) -> Optional[datetime]:
 
 def _is_media(name: str) -> bool:
     return name.lower().endswith(MEDIA_EXTENSIONS)
-
-
-def _is_subtitle(name: str) -> bool:
-    return name.lower().endswith(SUBTITLE_EXTENSIONS)
 
 
 def official_media_files(files: list[FileIdentity], official_name: str) -> list[FileIdentity]:
@@ -730,7 +726,7 @@ class VersionSwapService:
 
     async def _lose(self, member_id: int, torrent_id: Optional[int], state: MemberFileState) -> None:
         """``_has_no_file``, and the episode goes on without this release."""
-        await self.repo.lose_file(member_id, state)
+        await lose_release(self.session, member_id, state)
         if torrent_id is not None:
             await TorrentRepository(self.session).nothing_to_settle([torrent_id])
 
@@ -932,7 +928,7 @@ class VersionSwapService:
         held = await self._held(ctx, ctx.from_hash)
         if held is None:
             return True, None
-        if not _has_no_video(held):
+        if not _has_no_video(held, ctx.official_name):
             return False, None
         video = held.videos[0]
         if len(held.videos) > 1 or "/" in video.name or not same_folder(held.folder, ctx.folder):
@@ -1126,18 +1122,18 @@ def _is_retired(ctx: _SwapSnapshot, file: FileIdentity) -> bool:
 
 
 def _is_old(ctx: _SwapSnapshot, file: FileIdentity) -> bool:
-    """The file is the video the swap replaces, under whatever name: a
-    subtitle that came with it is no version of the episode."""
-    if _is_subtitle(file.name):
+    """The file is the video the swap replaces, under whatever name: what
+    else came with it is no version of the episode. An older program set that
+    video aside as ``<hash>.old``, without its extension."""
+    if not _is_media(file.name) and file.name != f"{file.owner_hash}.old":
         return False
     return file.file_id is not None and file.file_id in (ctx.retired_file_id, ctx.from_cloud_file_id) or (
         ctx.from_hash is not None and file.owner_hash == ctx.from_hash.lower())
 
 
-def _has_no_video(held: HeldTorrent) -> bool:
-    """qBittorrent has the torrent, and its video is gone from the disk. A
-    menu in a subfolder is not its video."""
-    videos = [file for file in held.videos if "/" not in file.name] or held.videos
+def _has_no_video(held: HeldTorrent, official_name: str = "") -> bool:
+    """qBittorrent has the torrent, and its video is gone from the disk."""
+    videos = held.videos_of(official_name)
     return bool(videos) and all(file.presence is Presence.GONE for file in videos)
 
 

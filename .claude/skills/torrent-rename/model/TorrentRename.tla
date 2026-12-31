@@ -28,12 +28,17 @@
      StepLooks   held() again: _judge_named, _judge_absent, _judge_refused say
                  what is there, never what was asked for. A file somebody
                  deleted on the disk is told as gone, a conflict, although
-                 its torrent stays and says that it is whole (DiskLoses). A
+                 its torrent stays and says that it is whole (DiskLoses,
+                 until the owner puts it back: DiskGains). A
                  qBittorrent before 5.0 cannot show that: there the torrent's
                  word is taken (ReadsDisk = FALSE), since nothing is deleted
                  for it
      StepWrites  _record: one turn that finds the versions as StepReads read
-                 them, or writes nothing (ChecksVersions)
+                 them, or writes nothing (ChecksVersions). One told as gone,
+                 or as the owner's own, is not there to watch: renamed_at is
+                 cleared (ClearsLost). That it was seen once is a fact of its
+                 own (wasNamed: Torrent.was_named), by which its file is
+                 still looked for once its torrent left qBittorrent
      Crash       the app stops after any call; what a turn wrote stays
    Whose the torrent is (HeldTorrent.ours): AutoBangumi's when it has its
    category or is in a folder AutoBangumi named for it. The owner may have
@@ -49,9 +54,9 @@
    nothing. Not here: a disk that goes while qBittorrent moves files.
    A tick settles what is Due (repositories/torrent.py to_settle).
    Retry a conflict or error, rename again: ask_to_settle / PENDING.
-   Another release takes the episode while this one never had it (OtherPlaced)
-   and may lose it again: gone from qBittorrent, let go of, or its swap failed
-   (OtherGone).
+   Another release takes the episode while this one does not have it, or lost
+   it (OtherPlaced), and may lose it again: gone from qBittorrent, let go of,
+   or its swap failed (OtherGone).
 
    Not here: how a row comes to a file. Every new download of a row begins with
    nothing of an older one on it (repositories/torrent.py _begin), so what
@@ -84,6 +89,8 @@ CONSTANTS
                      \* (FALSE: the code before)
     WaitsForDisk,    \* a disk that is away says nothing (FALSE: the code
                      \* before, which read every file on it as gone)
+    ClearsLost,      \* a release told as gone is not there to watch any more
+                     \* (FALSE: the code before, which kept renamed_at)
     Happens          \* what of "owner", "other" and "away" may happen
 
 Mine == 9            \* a folder of the owner's
@@ -92,7 +99,9 @@ Names == {Raw} \cup (Titles \X Offsets)
 
 VARIABLES title, offset, version, special,   \* what is wanted, of what
           taken,                             \* another release has the episode
-          status, renamedAt, wasDone,        \* the torrent row
+          status, renamedAt, wasNamed,       \* the torrent row
+          told,                              \* the last word on its file was
+                                             \* that it is gone
           stood,                             \* a step saw it stand by, and
                                              \* nothing asked again since
           held, complete, folder, moving, file,  \* qBittorrent and the disk
@@ -107,7 +116,7 @@ VARIABLES title, offset, version, special,   \* what is wanted, of what
           wrong,                             \* what a step did or said wrong
           step, want, seen, out              \* the settle step under way
 wanted == <<title, offset, version, special, taken>>
-row == <<status, renamedAt, wasDone, stood>>
+row == <<status, renamedAt, wasNamed, told, stood>>
 files == <<held, complete, folder, moving, file>>
 whose == <<category, theirs, named, other, away, wrong>>
 disk == <<files, lost, blind, whose>>
@@ -123,7 +132,7 @@ NameNumber == IF special /\ OneOffsetRule THEN 0 ELSE offset
 Init ==
     /\ title \in Titles /\ offset \in Offsets /\ version = 0
     /\ special \in BOOLEAN /\ taken \in BOOLEAN
-    /\ status = "pending" /\ renamedAt = FALSE /\ wasDone = FALSE /\ stood = FALSE
+    /\ status = "pending" /\ renamedAt = FALSE /\ wasNamed = FALSE /\ told = FALSE /\ stood = FALSE
     /\ held = TRUE /\ complete \in BOOLEAN
     /\ folder = title /\ moving = 0 /\ file = Raw
     /\ lost = FALSE /\ blind = FALSE
@@ -137,15 +146,15 @@ EditSaves(t, o) ==
     /\ version < MaxEdits /\ <<t, o>> # <<title, offset>>
     /\ title' = t /\ offset' = o /\ version' = version + 1
     /\ status' = "pending" /\ stood' = FALSE
-    /\ UNCHANGED <<special, taken, renamedAt, wasDone, disk, settle>>
+    /\ UNCHANGED <<special, taken, renamedAt, wasNamed, told, disk, settle>>
 
 RenameAgain ==
     /\ status \in {"done", "standby"} /\ status' = "pending" /\ stood' = FALSE
-    /\ UNCHANGED <<wanted, renamedAt, wasDone, disk, settle>>
+    /\ UNCHANGED <<wanted, renamedAt, wasNamed, told, disk, settle>>
 
 RetryConflict ==
     /\ status \in {"conflict", "error"} /\ status' = "pending"
-    /\ UNCHANGED <<wanted, renamedAt, wasDone, stood, disk, settle>>
+    /\ UNCHANGED <<wanted, renamedAt, wasNamed, told, stood, disk, settle>>
 
 \* The torrent leaves qBittorrent, its files stay on the disk.
 Forgotten ==
@@ -155,6 +164,10 @@ Forgotten ==
 \* The file leaves the disk, its torrent stays in qBittorrent.
 DiskLoses ==
     /\ held /\ complete /\ ~lost /\ ~away /\ lost' = TRUE
+    /\ UNCHANGED <<wanted, row, files, blind, whose, settle>>
+
+DiskGains ==
+    /\ held /\ lost /\ ~away /\ lost' = FALSE
     /\ UNCHANGED <<wanted, row, files, blind, whose, settle>>
 
 \* The owner makes it their own: out of the category, into their folder.
@@ -191,12 +204,12 @@ DiskComes ==
 
 \* Placed by a step or a swap of this show, so by no other step under way.
 OtherPlaced ==
-    /\ step = "idle" /\ ~taken /\ ~wasDone /\ taken' = TRUE
+    /\ step = "idle" /\ ~taken /\ ~renamedAt /\ taken' = TRUE
     /\ UNCHANGED <<title, offset, version, special, row, disk, settle>>
 
 OtherGone ==
     /\ taken /\ taken' = FALSE /\ stood' = FALSE
-    /\ UNCHANGED <<title, offset, version, special, status, renamedAt, wasDone, disk, settle>>
+    /\ UNCHANGED <<title, offset, version, special, status, renamedAt, wasNamed, told, disk, settle>>
 
 (* ---- qBittorrent ---- *)
 
@@ -229,7 +242,7 @@ Due ==
 \* A torrent with an error was in qBittorrent, as one that was named.
 StepReads ==
     /\ step = "idle" /\ Due
-    /\ held \/ renamedAt \/ status = "error"
+    /\ held \/ wasNamed \/ status = "error"
     /\ step' = "read" /\ want' = <<title, NameNumber>> /\ seen' = version /\ out' = "none"
     /\ putIn' = named \cup {title}
     /\ UNCHANGED <<wanted, row, disk>>
@@ -246,7 +259,8 @@ StepMoves ==
             THEN StepEnds /\ UNCHANGED <<moving, named, wrong>>
             ELSE /\ step' = "moved" /\ UNCHANGED <<want, seen, out, putIn>>
                  /\ named' = IF WritesFolderFirst THEN ({folder} \cap putIn) \cup {want[1]} ELSE named
-                 /\ moving' \in IF Spared THEN {0} ELSE {0, want[1]}
+                 \* Another file may have its name there.
+                 /\ moving' \in IF Spared \/ (taken /\ file = want) THEN {0} ELSE {0, want[1]}
                  /\ Wrong("moved the owner's", theirs /\ moving' # 0)
        ELSE step' = "moved" /\ UNCHANGED <<moving, named, wrong, want, seen, out, putIn>>
     /\ UNCHANGED <<wanted, row, held, complete, folder, file, lost, blind, category, theirs, other, away>>
@@ -254,9 +268,9 @@ StepMoves ==
 StepNames ==
     /\ step = "moved" /\ step' = "named" /\ Sees
     /\ IF held /\ ~Ours
-       THEN UNCHANGED file /\ out' = "conflict" /\ Wrong("called it the owner's", ~theirs)
+       THEN UNCHANGED file /\ out' = "gone" /\ Wrong("called it the owner's", ~theirs)
        ELSE IF SeenGone
-       THEN UNCHANGED file /\ out' = "conflict" /\ Wrong("called it gone", ~lost)
+       THEN UNCHANGED file /\ out' = "gone" /\ Wrong("called it gone", ~lost)
        ELSE IF held /\ complete /\ moving = 0 /\ Spared
        THEN UNCHANGED <<file, wrong>> /\ out' = "error"
        ELSE IF held /\ InPlace /\ complete /\ taken
@@ -274,10 +288,10 @@ StepNames ==
 StepLooks ==
     /\ step = "named" /\ step' = "looked" /\ Sees
     /\ out' = CASE out # "none" -> out
-                [] SeenGone -> "conflict"
+                [] SeenGone -> "gone"
                 [] held /\ Ours /\ InPlace /\ complete /\ file = want -> "done"
-                [] ~held /\ (renamedAt \/ status = "error") ->
-                       IF renamedAt /\ folder = want[1] /\ file = want /\ ~lost /\ ~Unseen
+                [] ~held /\ (wasNamed \/ status = "error") ->
+                       IF wasNamed /\ ~taken /\ folder = want[1] /\ file = want /\ ~lost /\ ~Unseen
                        THEN "done" ELSE "conflict"
                 [] OTHER -> "none"
     /\ blind' = (blind \/ (out' = "done" /\ lost))
@@ -290,9 +304,12 @@ StepWrites ==
     /\ IF ChecksVersions => seen = version
        THEN /\ named' = IF held /\ Ours /\ InPlace THEN {want[1]} ELSE named
             /\ IF out # "none"
-               THEN /\ status' = IF out = "standby" /\ ~RecordsStandby THEN status ELSE out
-                    /\ renamedAt' = (renamedAt \/ out = "done")
-                    /\ wasDone' = (wasDone \/ out = "done")
+               THEN /\ status' = CASE out = "gone" -> "conflict"
+                                   [] out = "standby" /\ ~RecordsStandby -> status
+                                   [] OTHER -> out
+                    /\ renamedAt' = (out = "done" \/ (renamedAt /\ ~(out = "gone" /\ ClearsLost)))
+                    /\ wasNamed' = (wasNamed \/ out = "done" \/ (out = "gone" /\ ClearsLost))
+                    /\ told' = (out = "gone" \/ (told /\ out # "done"))
                     /\ stood' = (out = "standby" /\ taken)
                ELSE UNCHANGED row
        ELSE UNCHANGED <<row, named>>
@@ -304,7 +321,7 @@ Crash ==
 
 Next ==
     \/ \E t \in Titles, o \in Offsets : EditSaves(t, o)
-    \/ RenameAgain \/ RetryConflict \/ Forgotten \/ DiskLoses
+    \/ RenameAgain \/ RetryConflict \/ Forgotten \/ DiskLoses \/ DiskGains
     \/ OwnerTakes \/ HandsOver \/ Uncategorised
     \/ OtherNames \/ OtherLeaves \/ DiskGoes \/ DiskComes
     \/ OtherPlaced \/ OtherGone
@@ -319,8 +336,8 @@ TypeOK ==
     /\ status \in {"pending", "done", "standby", "conflict", "error"}
     /\ folder \in Titles \cup {Mine} /\ moving \in {0} \cup Titles /\ file \in Names
     /\ step \in {"idle", "read", "moved", "named", "looked"}
-    /\ want \in Names /\ out \in {"none", "done", "standby", "conflict", "error"}
-    /\ {lost, blind, category, theirs, other, away} \subseteq BOOLEAN
+    /\ want \in Names /\ out \in {"none", "done", "standby", "conflict", "error", "gone"}
+    /\ {renamedAt, wasNamed, told, lost, blind, category, theirs, other, away} \subseteq BOOLEAN
     /\ named \subseteq Titles \cup {Mine} /\ putIn \subseteq Titles \cup {Mine}
 
 \* A torrent marked done has its files in the show's folder, unless the owner
@@ -348,8 +365,12 @@ LeavesTheOthersFile == wrong # "took the other's file"
 \* A file is called gone only when it is.
 GoneIsGone == wrong # "called it gone"
 
-\* An episode that could be watched never loses the time it first could.
-WatchableStays == wasDone => renamedAt
+\* An episode that could be watched never loses the time it first could, but
+\* for a look that found its file gone ...
+WatchableStays == wasNamed /\ ~told => renamedAt
+
+\* ... and then it is not one to watch, until a look finds it again.
+LostIsNotWatchable == told => ~renamedAt
 
 \* A release seen to stand by is not looked at again until something asks.
 DecidedOnce == stood => ~Due
@@ -359,9 +380,11 @@ StandbyTakesOver == status = "standby" /\ ~taken => Due
 
 \* Witnesses, expected to fail: each of these states is reachable.
 NeverDone == status # "done"
-NeverDoneAfterTwoEdits == ~(status = "done" /\ wasDone /\ version = 2)
+NeverDoneAfterTwoEdits == ~(status = "done" /\ version = 2)
 NeverDoneWithoutTheTorrent == ~(status = "done" /\ ~held /\ version > 0)
 NeverStandsBy == status # "standby"
 NeverTheOwners == ~(status = "conflict" /\ theirs)
-NeverDoneThenLost == ~(status = "conflict" /\ wasDone /\ lost /\ held)
+NeverDoneThenLost == ~(out = "gone" /\ renamedAt /\ lost)
+NeverFoundAgain == ~(out = "done" /\ told)
+NeverReplacedAfterItsLoss == ~(told /\ lost /\ taken)
 =============================================================================

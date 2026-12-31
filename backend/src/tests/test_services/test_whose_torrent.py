@@ -22,7 +22,7 @@ from module.services import bangumi_download, bangumi_rules, version_center
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.download_submit import send
 from module.services.shown import Shown
-from tests.show_rig import LIBRARY, NAME, Died
+from tests.show_rig import FOREIGN, LIBRARY, NAME, Died
 
 V2 = "[Group] Show - 01v2 [1080P]"
 V3 = "[Group] Show - 01v3 [1080P]"
@@ -434,6 +434,129 @@ async def test_a_download_in_such_a_folder_goes_to_the_shows_own(rig):
     await ticks(rig, 4)
     assert rig.disk() == {OFFICIAL: "v2"} and await rig.status(v2) == DONE
     assert [swap.step for swap in await rig.swaps()] == [SwapStep.DONE]
+
+
+async def test_a_folder_whose_name_differs_by_a_space_is_another_one(rig):
+    """On the disk ``Show`` and `` Show`` are two. The owner's own torrent in
+    the second went with the card."""
+    [card] = await rig.show()
+    spaced = f"{LIBRARY}/ {SEASON}"
+    mine = await the_owners(rig, card, folder=spaced)
+    await ticks(rig)
+    assert await rig.status(mine) == OWNERS
+    await untouched(rig, mine, folder=spaced)
+
+    async with rig.maker() as s:
+        assert (await bangumi_rules.delete_rule(
+            s, card, True, Shown(cards={card: (await rig.card(card)).version}))).status
+    await ticks(rig)
+    assert rig.client.torrents and rig.client.disk[f"{spaced}/{NAME.format(ep=1)}.mkv"]
+
+
+async def test_a_download_in_such_a_folder_is_moved_to_the_shows_own(rig):
+    """It was taken for in place, where no library looks for the show."""
+    [card] = await rig.show()
+    v1 = await rig.release(card, NAME.format(ep=1), folder=f"{LIBRARY}/ {SEASON}", label="v1")
+    await ticks(rig)
+
+    assert rig.disk() == {OFFICIAL: "v1"} and await rig.status(v1) == DONE
+
+
+async def test_two_shows_may_have_such_folders(rig):
+    await rig.show(" Else")
+    [card] = await rig.show()
+    await rig.release(card, NAME.format(ep=1), label="v1")
+    await rig.tick()
+
+    assert (await rig.edit(card, official_title="Else")).status_code == 200
+    await ticks(rig)
+    assert rig.disk() == {"Else/Season 1/Else S01E01.mkv": "v1"}
+
+
+# What the owner does while a delete is on its way
+
+
+@pytest.mark.parametrize("theirs", ["another folder", "a file more"])
+async def test_a_torrent_that_changed_since_it_was_looked_at_is_not_deleted(rig, theirs):
+    """The owner takes it over between the look and the delete: it went with
+    its files from where they had put it."""
+    [card] = await rig.show()
+    v1 = await rig.release(card, NAME.format(ep=1), label="v1")
+    await rig.tick()
+    torrent = await held(rig, v1)
+    if theirs == "another folder":
+        torrent.category = ""
+
+    async def taken_over():
+        rig.client.settle()
+        if theirs == "another folder":
+            rig.client.torrents_set_location("/private", [torrent.hash])
+        else:
+            rig.client.torrents_rename_file(torrent.hash, "Show S01E01.mkv", "mine.mkv")
+            rig.client.settle()
+
+    rig.downloader.meanwhile["held"] = taken_over
+    async with rig.maker() as s:
+        answer = await bangumi_rules.delete_rule(
+            s, card, True, Shown(cards={card: (await rig.card(card)).version}))
+    assert "has not confirmed yet that 1 torrent and its files are gone" in answer.msg_en
+    assert [call for call in rig.client.calls if call[0] == "delete"] == []
+    await ticks(rig)
+
+    if theirs == "another folder":
+        assert rig.disk() == {"/private/Show S01E01.mkv": "v1"} and list(rig.client.torrents) == [torrent.hash]
+    else:
+        # It is AutoBangumi's still, and goes as it is now.
+        assert rig.disk() == {} and rig.client.torrents == {}
+
+
+# A file in a folder of a pack
+
+
+EXTRA = f"SPs/{NAME.format(ep=1)}.mkv"
+
+
+async def pack_moved_onto(rig, there) -> tuple[int, int]:
+    [card] = await rig.show()
+    pack = await rig.release(card, "[Group] Show [01-02][1080P]", [EXTRA, f"{NAME.format(ep=2)}.mkv"],
+                             root="Pack", label="pack")
+    await there(rig)
+    assert (await rig.edit(card, official_title="New")).status_code == 200
+    await ticks(rig)
+    return card, pack
+
+
+async def test_a_move_never_takes_a_file_in_a_folder_below(rig):
+    """Only the folder itself was looked at: the torrent then named the
+    owner's file for its own, and its own stayed behind."""
+    async def the_owners_file(rig):
+        rig.put(f"{LIBRARY}/New/Season 1", EXTRA)
+
+    _, pack = await pack_moved_onto(rig, the_owners_file)
+
+    assert rig.disk() == {f"New/Season 1/{EXTRA}": FOREIGN, f"{SEASON}/{EXTRA}": "pack",
+                          f"{SEASON}/{NAME.format(ep=2)}.mkv": "pack"}
+    # The page names the file in the way.
+    assert await rig.status(pack) == ("conflict", EXTRA, None)
+    del rig.client.disk[f"{LIBRARY}/New/Season 1/{EXTRA}"]
+    await press_retry(rig, pack)
+    await ticks(rig)
+    assert rig.disk() == {f"New/Season 1/New S01E0{n}.mkv": "pack" for n in (1, 2)}
+
+
+async def test_nor_the_file_of_a_torrent_that_is_saved_elsewhere(rig):
+    """A torrent saved in the show's folder names a file in its season, and
+    qBittorrent before 5.0 lists no folder."""
+    rig.client.version = "4.6.7"
+
+    async def beside_it(rig):
+        await beside(rig, "", folder=f"{LIBRARY}/New", root="Other",
+                     files=[(f"Season 1/{NAME.format(ep=2)}.mkv", b"theirs"), ("n.ass", b"n")])
+
+    _, pack = await pack_moved_onto(rig, beside_it)
+
+    assert await rig.status(pack) == ("conflict", f"{NAME.format(ep=2)}.mkv", None)
+    assert rig.disk()[f"New/Season 1/{NAME.format(ep=2)}.mkv"] == "other"
 
 
 # A file two torrents name

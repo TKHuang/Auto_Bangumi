@@ -13,6 +13,8 @@ A release whose episode another one has is written down as `standby`, so a tick 
 
 The settle asks whose a torrent is before it changes anything: AutoBangumi's category, or a folder AutoBangumi named for it. `TorrentRename_theowners.cfg` is the code that went by the info-hash, `TorrentRename_foldernotnamed.cfg` a move whose folder is not written down first. A file another torrent may have written is left alone (`TorrentRename_sharedfile.cfg` took it). A disk that is away ends the step with nothing written (`TorrentRename_diskaway.cfg` called its files gone).
 
+A release the settle found gone is not there to watch: `renamed_at` is cleared, and `Torrent.was_named` keeps that it was there once (`TorrentRename_stillwatchable.cfg` is the code that kept `renamed_at`, so the homepage went on counting a collection without a video).
+
 ## Keeping the model true
 
 - A new field that changes the folder or the file name needs its own variable, and raises the series' or the card's version.

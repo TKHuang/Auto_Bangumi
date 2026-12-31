@@ -10,6 +10,7 @@ cour_part). While a RELOCATE moves its files its row keeps the old identity
 and the op's ``relocation`` holds the new one: both are that series' until
 the op ends, so its commit and its rollback can always be written.
 """
+from collections.abc import Callable
 from typing import Optional
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -78,12 +79,15 @@ class SeriesRepository:
                 found[rel.series_id] = (op, rel)
         return found
 
-    async def holds_folder(self, root_path: str, season: int, *, other_than: int) -> bool:
+    async def holds_folder(
+        self, root_path: str, season: int, *, other_than: int, form: Callable[[str], str] = folder_key
+    ) -> bool:
         """Whether a series other than ``other_than`` saves to
         ``<root_path>/Season <season>``, or is being moved there. Its folder
         is where its cards save to, a pinned card's own included; one whose
-        cards are all buried has its files where they were."""
-        wanted = folder_key(f"{root_path}/Season {season}")
+        cards are all buried has its files where they were. ``form``: how the
+        downloader reads a folder's name, PikPak unless told."""
+        wanted = form(f"{root_path}/Season {season}")
         rows = await self.session.execute(
             select(Series.id, Series.root_path, Series.season, Bangumi.path_override,
                    and_(Bangumi.deleted.is_(True), Bangumi.active.is_(False)))
@@ -91,9 +95,9 @@ class SeriesRepository:
         folders: dict[int, dict[bool, set[str]]] = {}
         for series_id, root, own_season, pin, buried in rows:
             of = folders.setdefault(series_id, {True: set(), False: set()})
-            of[bool(buried)].add(folder_key(pin or f"{root}/Season {own_season}"))
+            of[bool(buried)].add(form(pin or f"{root}/Season {own_season}"))
         return any(wanted in (of[False] or of[True]) for of in folders.values()) or any(
-            folder_key(f"{rel.dst.root_path}/Season {rel.dst.season}") == wanted
+            form(f"{rel.dst.root_path}/Season {rel.dst.season}") == wanted
             for series_id, (_, rel) in (await self.moving()).items() if series_id != other_than)
 
     async def pinned(self) -> list[int]:

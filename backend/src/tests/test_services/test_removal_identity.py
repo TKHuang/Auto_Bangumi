@@ -374,20 +374,17 @@ class TestTheEpisode:
         assert (await desk.one(EpisodeSlot)).active_member_id == in_use
         assert await desk.rows(VersionSwap) == []
 
-    async def test_the_owner_can_use_a_waiting_release_for_the_empty_episode(self, desk):
+    async def test_a_waiting_release_takes_the_empty_episode_by_itself(self, desk):
+        """The owner was asked whether it replaces the one in use, which is
+        gone with its card."""
         card, other = await self.two_cards(desk, kept=False)
+        (waiting,) = await desk.rows(SlotMember, SlotMember.hold_reason.is_not(None))
         assert (await desk.act("disable_rule", card)).status
         await desk.tick()
-        assert (await desk.one(EpisodeSlot)).active_member_id is None
-        (waiting,) = await desk.rows(SlotMember, SlotMember.hold_reason.is_not(None))
 
-        async with desk.sessions() as session:
-            with checked_entry("api: use this"):
-                answer = await version_center.resolve_conflict(session, waiting.slot_id, "use_this", waiting.id)
-        assert answer.status, answer
-        await asyncio.gather(*rename._wake_tasks)
-
-        assert (await desk.one(EpisodeSlot)).active_member_id == waiting.id
+        (slot,), (used,) = await desk.rows(EpisodeSlot), await desk.rows(
+            SlotMember, SlotMember.torrent_id == waiting.torrent_id)
+        assert slot.active_member_id == used.id and used.hold_reason is None
         assert desk.files() == [NAME]
         assert {t.bangumi_id for t in await desk.rows(Torrent, Torrent.renamed_at.is_not(None))} == {other}
 

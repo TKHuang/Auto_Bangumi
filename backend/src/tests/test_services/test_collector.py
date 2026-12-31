@@ -1055,7 +1055,7 @@ class TestRecreateDeletesInTheLane:
                     })
                     await other.commit()
 
-        async def delete_while_a_refresh_waits(files):
+        async def delete_while_a_refresh_waits(files, put_in):
             refreshes.append(asyncio.create_task(refresh()))
             await asyncio.sleep(0.05)
             assert not refreshes[0].done()

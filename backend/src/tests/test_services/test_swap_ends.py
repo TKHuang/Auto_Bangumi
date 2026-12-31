@@ -521,19 +521,23 @@ async def keep_current(rig, torrent: int):
 
 
 async def test_the_only_file_of_an_episode_is_never_put_away_for_one_that_is_gone(rig):
+    """The question ends with the file it was about, also for a page that
+    still shows it, and the other release takes the episode."""
     a, _, _, theirs = await held_beside(rig)
+    asked = await rig.member(theirs)
     async with rig.maker() as s:
         shown = Shown(cards={a: (await rig.card(a)).version})
         assert (await bangumi_rules.disable_rule(s, a, True, shown)).status_code == 200
     assert set(rig.disk().values()) == {"b1"}
 
-    answer = await keep_current(rig, theirs)
-
-    assert (answer.status_code, answer.error_type) == (409, "retire_refused")
-    assert "nothing was changed" in answer.msg_en and "没有改动任何东西" in answer.msg_zh
-    assert set(rig.disk().values()) == {"b1"}
-    assert (await rig.member(theirs)).hold_reason == "other_group"
+    async with rig.maker() as s:
+        answer = await version_center.resolve_conflict(s, asked.slot_id, "keep_current", asked.id)
+    assert (answer.status_code, answer.error_type) == (422, "member_not_held")
     assert (await rig.torrent(theirs)).downloaded
+
+    await ticks(rig)
+    assert set(rig.disk().values()) == {"b1"}
+    assert (await rig.slot(theirs)).active_member_id == (await rig.member(theirs)).id
 
 
 @pytest.mark.parametrize("what", ["removed in qBittorrent", "downloading again"])

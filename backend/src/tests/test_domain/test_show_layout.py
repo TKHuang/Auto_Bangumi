@@ -8,6 +8,7 @@ import pytest
 from module.domain.models.torrent import RenameError
 from module.domain.show_layout import (
     NamingRule,
+    folder_holds,
     name_after_edit,
     name_files,
     name_unseen,
@@ -198,6 +199,18 @@ def test_a_method_that_names_nothing_leaves_every_file():
     ("/downloads/Bangumi/Show", "Bangumi/Show", False),
     ("/x/downloads/Show", "/downloads/Show", False),
     ("/downloads/Show/Season 1", "/downloads/Show/Season 2", False),
+    ("/downloads/Show/Season 1", "//downloads//Show/./Season 1 ", True),
+    ("/downloads/ Show/Season 1", "/downloads/Show/Season 1", False),
+    ("/downloads/Show /Season 1", "/downloads/Show/Season 1", False),
 ])
 def test_the_folder_qbittorrent_reports_is_the_one_asked_for(reported, wanted, same):
     assert same_folder(reported, wanted) is same
+
+
+@pytest.mark.parametrize("path, holds", [
+    ("/downloads", True), ("/downloads/", True), ("/downloads/Show/Season 1", True), ("D:\\downloads", False),
+    ("/downloads2/Show", False), ("/ downloads/Show", False), ("/downloads/../Show", False), ("/", False),
+])
+def test_what_is_below_a_folder(path, holds):
+    assert folder_holds("/downloads", path) is holds
+    assert folder_holds("/", path) is path.startswith("/")

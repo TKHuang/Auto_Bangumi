@@ -4,11 +4,12 @@ Defines the contract for downloader implementations (qBittorrent, PikPak, etc.)
 using Protocol for structural subtyping.
 """
 
+import posixpath
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Literal, Optional, Protocol
+from typing import Literal, NamedTuple, Optional, Protocol
 
 from module.domain.show_layout import is_video
 from module.domain.value_objects import TrackedTorrent
@@ -66,6 +67,15 @@ class RenameOutcome(str, Enum):
     ERROR = "error"
 
 
+class Moved(NamedTuple):
+    """What became of the move of one torrent."""
+
+    outcome: RenameOutcome
+    taken: Optional[str] = None
+    """With ``CONFLICT``: the name of one of its files, in the torrent, that
+    another file has in the new folder."""
+
+
 @dataclass
 class TorrentFile:
     """Represents a single file within a torrent."""
@@ -104,9 +114,11 @@ class Presence(str, Enum):
     * ``COMING`` its torrent still downloads it (or again after a recheck), or
                  moves it, or found a file missing when qBittorrent started
                  and was not rechecked since: whether it is whole is not known.
-    * ``GONE``   its torrent had it, and it is not on the disk. Said only
-                 while the folder it belongs in is seen: a disk that is not
-                 mounted raises ``LibraryAway`` instead.
+    * ``GONE``   its torrent is complete, and the file is not on the disk:
+                 somebody deleted or moved it, or deselected it before it was
+                 downloaded, so it never comes. Said only while the folder it
+                 belongs in is seen: a disk that is not mounted raises
+                 ``LibraryAway`` instead.
     * ``UNSEEN`` complete for its torrent, and not looked for: the downloader
                  cannot list a folder (qBittorrent before 5.0), or the torrent
                  is not AutoBangumi's. Good enough to move or name the file;
@@ -138,8 +150,9 @@ class HeldTorrent:
     hash: str
     folder: str
     complete: bool
-    """It downloaded all it was to, or all of it is gone. Whether a file is
-    still there is that file's ``presence``."""
+    """It has all it is to have, without the files that are deselected, or
+    all of it is gone. Whether a file is still there is that file's
+    ``presence``."""
     moving: bool
     """A move was accepted and has not landed: ``folder`` is still the old
     one."""
@@ -159,13 +172,22 @@ class HeldTorrent:
     def videos(self) -> tuple[HeldFile, ...]:
         return tuple(file for file in self.files if is_video(file.name))
 
+    def videos_of(self, official_name: str) -> tuple[HeldFile, ...]:
+        """Its videos that may be the episode of that name: the one that has
+        the name, else those directly in the folder, else all. A menu in a
+        subfolder is not the episode."""
+        named = tuple(file for file in self.videos if posixpath.splitext(file.name)[0] == official_name)
+        return named or tuple(file for file in self.videos if "/" not in file.name) or self.videos
+
 
 @dataclass(frozen=True)
 class Deleted:
     """What a delete of torrents with their files left behind."""
 
     held: frozenset[str] = frozenset()
-    """The torrents still there, by lowercase hash."""
+    """The torrents still there, by lowercase hash: qBittorrent did not delete
+    them, or they were not as the caller wrote them down any more and it was
+    not asked to. Look at them again."""
     shared: frozenset[str] = frozenset()
     """The files another torrent has too. A torrent with one of them went
     without any of its files."""
@@ -366,11 +388,14 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         """
         ...
 
-    async def torrents_delete(self, files: Mapping[str, Collection[str]]) -> Deleted:
+    async def torrents_delete(self, files: Mapping[str, Collection[str]], put_in: PutIn = NOWHERE) -> Deleted:
         """Delete the torrents ``files`` names, each with its files (their
         full paths, as ``held`` says them). A file another torrent has is
-        never deleted. Answers once all of it reads back gone, or after some
-        seconds with what does not.
+        never deleted. Right before the delete each torrent is looked at once
+        more: one that is not AutoBangumi's by then, or has a file at a path
+        ``files`` does not name, stays, and is told in ``Deleted.held``.
+        Answers once all of it reads back gone, or after some seconds with
+        what does not.
         """
         ...
 
@@ -383,13 +408,14 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
 
     async def move_torrent(
         self, hashes: list[str], new_location: str, put_in: PutIn = NOWHERE
-    ) -> dict[str, RenameOutcome]:
+    ) -> dict[str, Moved]:
         """Move the torrents of ``hashes`` to the folder ``new_location``, and
         say what became of each the downloader holds, by lowercase hash.
 
         ``OK``: it is there or on its way; the downloader answers before it
         moves them, and ``held`` says where they are. ``CONFLICT``: another
-        file has the name of one of its files there. ``SHARED``: another
+        file has the name of one of its files there, in that folder or in one
+        below (``Moved.taken`` says which). ``SHARED``: another
         torrent may have written one of its files. ``ERROR``: it is not
         AutoBangumi's. These stay where they are. Raises when the downloader
         refused or cannot answer.
@@ -415,7 +441,7 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         other files of its torrent, to the recycle bin (``action="trash"``)
         or delete it for good (``"delete"``), while ``instead``, the video
         that takes its place, is ``THERE`` and no other torrent's too: looked
-        at right before.
+        at right before, as the last thing.
 
         Acts only when ``target.folder`` is strictly below the base path and
         ``torrent``'s only video is there under ``target.name``, with

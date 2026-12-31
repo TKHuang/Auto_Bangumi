@@ -63,6 +63,17 @@ def fresh_cloud_status(monkeypatch):
     monkeypatch.setattr(card_status, "CLOUD_STATUS", card_status.CloudStatus())
 
 
+@pytest.fixture(autouse=True)
+def nothing_sent_to_qbittorrent_yet(monkeypatch):
+    """The adapter waits for what another one sent a moment ago, and a test
+    has a qBittorrent of its own."""
+    from module.services.downloader import qbittorrent
+
+    monkeypatch.setattr(qbittorrent, "_last_rename", float("-inf"))
+    monkeypatch.setattr(qbittorrent, "_last_delete", float("-inf"))
+    monkeypatch.setattr(qbittorrent, "_known", frozenset())
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     loop = asyncio.get_event_loop_policy().new_event_loop()

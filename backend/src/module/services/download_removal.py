@@ -113,6 +113,7 @@ from module.services.downloader.interface import (
     LibraryAway,
     PathDownloaderProtocol,
 )
+from module.services.episode_slots import questions_over
 from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import LedgerOps, purgeable_files
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
@@ -256,6 +257,8 @@ async def _files_go(session: AsyncSession, member_ids: Collection[int]) -> None:
     With qBittorrent the settle looks again at what else fits an episode left
     without a release in use, and names it."""
     versions = EpisodeVersionRepository(session)
+    if not ledger_enabled(settings):
+        await questions_over(session, member_ids)
     emptied = await versions.files_go(member_ids)
     if not ledger_enabled(settings):
         await TorrentRepository(session).settle_again([
@@ -749,7 +752,8 @@ async def _delete_owed(
         await session.commit()
     earlier = {path for h, row in rows.items() if h not in ours for path in row.files or ()}
     async with _asking(session, deadline):
-        done = await downloader.torrents_delete({h: rows[h].files or () for h in ours}) if ours else Deleted()
+        done = await downloader.torrents_delete(
+            {h: rows[h].files or () for h in ours}, {h: rows[h].folders for h in ours}) if ours else Deleted()
         there = set(done.there)
         if earlier:
             # An earlier delete whose answer was lost took their torrents.

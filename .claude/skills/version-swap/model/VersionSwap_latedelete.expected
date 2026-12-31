@@ -1,0 +1,5 @@
+# Before _deletes_landed: the delete of the old file got no answer, its file was
+# no longer seen, and the new one got the name. The delete landed then, and took
+# the only file of the episode.
+DeletesOnlyTheOld fail
+DownloadBeforeDelete pass

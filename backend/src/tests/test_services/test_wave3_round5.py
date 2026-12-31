@@ -80,7 +80,7 @@ async def test_h2_a_feed_delete_never_deletes_a_card_matching_the_url_set_while_
     assert set(shown.cards) == {1}
     sent, release = asyncio.Event(), asyncio.Event()
 
-    async def delete(files):
+    async def delete(files, put_in):
         assert set(files) == {h1}
         sent.set()
         await asyncio.wait_for(release.wait(), 3)
@@ -107,7 +107,7 @@ async def test_h2_a_refresh_running_while_the_files_of_its_feed_go_adds_no_card(
     await db_session.commit()
     sent, release = asyncio.Event(), asyncio.Event()
 
-    async def delete(files):
+    async def delete(files, put_in):
         assert set(files) == {"a" * 40}
         sent.set()
         await asyncio.wait_for(release.wait(), 3)

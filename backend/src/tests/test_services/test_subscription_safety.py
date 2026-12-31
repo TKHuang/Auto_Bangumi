@@ -413,7 +413,7 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
     order: list[str] = []
     gate = asyncio.Event()
 
-    async def slow_delete(files):
+    async def slow_delete(files, put_in):
         order.append("delete-start")
         await gate.wait()
         held.difference_update(files)

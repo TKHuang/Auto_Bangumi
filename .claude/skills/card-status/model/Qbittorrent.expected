@@ -2,6 +2,7 @@ TypeOK pass
 RedownloadShowsAtOnce pass
 NeverUpgrades pass
 NoStaleTakeaway pass
+LostIsNotCounted pass
 BreakReachesTheCard pass
 BreakStaysShown pass
 NeverHidden fail

@@ -1,0 +1,6 @@
+# Before the last look in _delete: the owner made a torrent their own right
+# after the look that said it was AutoBangumi's, and it was deleted with its
+# files.
+TypeOK pass
+OwnersTorrentStays fail
+RemovedOrStillOwed pass

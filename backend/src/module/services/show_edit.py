@@ -28,7 +28,7 @@ from module.concurrency.mutation import serialized
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.relocate import Block, SlotFacts, relocate_blocks
-from module.domain.show_layout import name_after_edit, same_folder
+from module.domain.show_layout import disk_folder, name_after_edit, same_folder
 from module.domain.value_objects import ResponseModel, gen_root_path
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.episode_version import EpisodeVersionRepository
@@ -117,7 +117,7 @@ async def _unpin(session: AsyncSession, series_id: int, method: str) -> Optional
     if found is None or found[2] != str(series.season):
         return f"{folder} is not the folder of season {series.season} of a show"
     root = found[1]
-    if await repo.holds_folder(root, series.season, other_than=series.id):
+    if await repo.holds_folder(root, series.season, other_than=series.id, form=disk_folder):
         return f"another show has {folder}"
     if await repo.has_ledger_files(series.id):
         return "PikPak has files of it"
@@ -208,6 +208,6 @@ async def _refused(session: AsyncSession, row: Bangumi, edit: Edit, library: str
             f"另一部番剧（目前保存在 {holder.root_path}）已经使用标题 {edit.title} 和第 {edit.season} 季，或正在改成"
             f"它们，因此 {row.title} 的修改未保存。请换一个标题或季度。")
     root = _root(row, edit, library)
-    if await repo.holds_folder(root, edit.season, other_than=series.id):
+    if await repo.holds_folder(root, edit.season, other_than=series.id, form=disk_folder):
         return RelocateService._folder_taken(row, f"{root}/Season {edit.season}")
     return None

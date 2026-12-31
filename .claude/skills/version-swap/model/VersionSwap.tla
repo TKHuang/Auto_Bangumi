@@ -74,6 +74,10 @@
                               page which one it could not (services/renamer.py)
      failed      SettlePlaces the episode has no file in use and B is there:
                               the settle puts it in place
+   A delete may reach the disk after its answer, or after a call that timed
+   out, when A is no longer seen (late). It takes whatever has the name by
+   then (LateLands), so the adapter gives the name to no file before such a
+   delete has landed (WaitsOutDelete: qbittorrent.py _deletes_landed).
    A failure that finds A gone says so in its own write (_end): active none.
    One that finds B gone leaves no pin on it.
    Whether B is there is what the disk shows. When its file is deleted there
@@ -178,8 +182,10 @@ CONSTANTS
                            \* did not)
     WaitsForDisk,          \* a disk that is away says nothing (FALSE: the
                            \* code before, which read B on it as gone)
-    NeedsItsOwnFile        \* A goes only for a B no other torrent may have
+    NeedsItsOwnFile,       \* A goes only for a B no other torrent may have
                            \* written (FALSE: the code before)
+    WaitsOutDelete         \* a name is given again only once a delete that
+                           \* may still land has landed (FALSE: the code before)
 
 Inflight == {"requested", "staged", "old_retired", "placed"}
 
@@ -196,7 +202,9 @@ VARIABLES step, err, active, recorded, oldFile, newFile, name,
           rest,    \* B's own subtitle: none | own (raw name) | due (for the
                    \* settle) | named | said (on the page) | unsaid
           away,    \* the disk of the library is
-          rival    \* another torrent may have written B's file too
+          rival,   \* another torrent may have written B's file too
+          late     \* the delete of A: "no" (none, or it landed), "sent" (it
+                   \* may still land), "ate" (it took B's file)
 aside == <<asked, rest>>
 looks == <<told, sees, answered, blind>>
 quirks == <<stubborn, subs, looks, pinB>>
@@ -205,7 +213,7 @@ swap == <<step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks,
           cardGone, went, aside>>
-vars == <<swap, world>>
+vars == <<swap, world, late>>
 others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks>>
 
 Init ==
@@ -224,7 +232,7 @@ Init ==
     /\ told = TRUE /\ sees \in BOOLEAN
     /\ answered = FALSE /\ blind = FALSE /\ pinB = FALSE
     /\ asked = FALSE /\ rest \in {"none", "own"}
-    /\ away = FALSE /\ rival = FALSE
+    /\ away = FALSE /\ rival = FALSE /\ late = "no"
 
 \* B's file is gone, and all there is to go by says that it is whole.
 WordOnly == newFile = "lost" /\ told /\ ~(ReadsDisk /\ sees)
@@ -232,6 +240,7 @@ WordOnly == newFile = "lost" /\ told /\ ~(ReadsDisk /\ sees)
 Unseen == away /\ ReadsDisk /\ ~WaitsForDisk
 Gone == Unseen \/ (newFile = "lost" /\ ~WordOnly)
 Shares == rival /\ NeedsItsOwnFile
+NameIsFree == name = "free" /\ ~ghost /\ (WaitsOutDelete => late # "sent")
 
 (* ---- starting a swap ---- *)
 
@@ -452,7 +461,7 @@ InItsPlace == ~Unseen /\ name = "B" /\ (newFile = "official" \/ WordOnly)
 Writes == blind' = (blind \/ newFile # "official")
 
 OrPlace ==
-    /\ step = "old_retired" /\ name = "free" /\ ~ghost
+    /\ step = "old_retired" /\ NameIsFree
     /\ Whole \/ (~LooksAfterChange /\ newFile = "downloading")
     /\ stubborn \notin {"place", "cannot_place"} /\ ~Shares
     /\ name' = "B" /\ newFile' = IF newFile = "ready" THEN "official" ELSE newFile
@@ -529,7 +538,7 @@ OrCannot ==
 \* The settle fills an episode that has no file in use, once it can.
 SettlePlaces ==
     /\ step = "failed" /\ active = "none" /\ ~ghost
-    /\ \/ name = "free" /\ newFile = "ready"
+    /\ \/ NameIsFree /\ newFile = "ready"
        \/ name = "B" /\ newFile = "official"
     /\ name' = "B" /\ newFile' = "official" /\ active' = "B"
     /\ UNCHANGED <<step, err, recorded, oldFile, retires,
@@ -628,6 +637,17 @@ Vanish ==
                    victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
                    stubborn, subs, sees, answered, blind, pinB>>
 
+LateLands ==
+    /\ late = "sent"
+    /\ IF name = "B"
+       THEN /\ late' = "ate" /\ newFile' = "lost" /\ told' = TRUE
+            /\ name' = IF ReadsDisk /\ sees THEN "free" ELSE name
+       ELSE late' = "no" /\ UNCHANGED <<newFile, told, name>>
+    /\ UNCHANGED <<step, err, active, recorded, oldFile,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
+                   victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, sees, answered, blind, pinB>>
+
 \* A qBittorrent recheck: B in the Season folder downloads again.
 Recheck ==
     /\ step \in Inflight /\ newFile \in {"ready", "official"}
@@ -708,17 +728,19 @@ Settle ==
 
 Next ==
     /\ ~cardGone
-    /\ \/ UNCHANGED swap /\ (DiskGoes \/ DiskComes \/ RivalComes)
-       \/ CardGoes /\ UNCHANGED <<aside, world>>
-       \/ /\ UNCHANGED <<cardGone, went, asked, world>>
+    /\ \/ UNCHANGED <<swap, late>> /\ (DiskGoes \/ DiskComes \/ RivalComes)
+       \/ CardGoes /\ UNCHANGED <<aside, world, late>>
+       \/ /\ UNCHANGED <<cardGone, went, asked, world, late>>
           /\ Ends \/ (~away /\ SettleNames)
-       \/ /\ UNCHANGED <<cardGone, went, rest, world>>
+       \/ /\ UNCHANGED <<cardGone, went, rest, world, late>>
           /\ QuestionOpens \/ QuestionAnswered
+       \/ LateLands /\ UNCHANGED <<cardGone, went, aside, world>>
        \/ /\ UNCHANGED <<cardGone, went, aside, world>>
           /\ \/ AutoStart \/ ManualStart \/ Pin \/ Edit \/ Settle
              \/ Steps \/ Time
              \/ DownloadDone \/ DownloadDies \/ Cancel \/ Intrude \/ Vanish \/ Recheck
              \/ Usurp
+          /\ late' \in IF retires' > retires THEN {late, "sent"} ELSE {late}
 
 (* ---- rules ---- *)
 
@@ -734,6 +756,7 @@ TypeOK ==
     /\ stubborn \in {"no", "retire", "place", "cannot_retire", "cannot_place", "cannot_name"}
     /\ subs \in {"none", "own", "owners", "renamed"}
     /\ {told, sees, answered, blind, pinB, asked, away, rival} \subseteq BOOLEAN
+    /\ late \in {"no", "sent", "ate"}
     /\ rest \in {"none", "own", "due", "named", "said", "unsaid"}
 
 \* A swap ended in staged on a listing that still showed the retired A: it
@@ -757,7 +780,7 @@ InUseIsThere ==
 \* latest when its time limit passes, in requested once the show settled, and
 \* with the disk away once it is back.
 AlwaysEnds ==
-    step \in Inflight => away \/ ENABLED (Steps \/ Ends \/ Time \/ Settle)
+    step \in Inflight => away \/ late = "sent" \/ ENABLED (Steps \/ Ends \/ Time \/ Settle)
 
 \* A swap says that B is gone only when it is.
 LostMeansLost == err \in {"source_dead", "source_lost"} => newFile = "lost"
@@ -766,6 +789,9 @@ LostMeansLost == err \in {"source_dead", "source_lost"} => newFile = "lost"
 \* disk, and no other torrent's.
 DownloadBeforeDelete ==
     oldFile = "trash" => retiredWith = "ready"
+
+\* The delete of A never takes the file that has its name next.
+DeletesOnlyTheOld == late # "ate"
 
 \* In use and done are said of a B that is there, by any downloader that can
 \* show it.
@@ -841,4 +867,5 @@ NeverRefusedUnseen == err # "cannot_see"
 NeverSameFile == err # "same_file"
 NeverLostInPlace == ~(step = "failed" /\ err = "source_lost" /\ answered)
 NeverSaidWhatIsLeft == rest # "said"
+NeverWaitsForADelete == ~(step = "old_retired" /\ late = "sent" /\ name = "free" /\ ~ghost)
 =============================================================================

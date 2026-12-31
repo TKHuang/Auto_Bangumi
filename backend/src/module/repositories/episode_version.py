@@ -18,10 +18,12 @@ from sqlalchemy.orm import aliased, joinedload
 
 from module.domain.episode_versions import (
     EpisodeKey,
+    HoldKind,
     HoldReason,
     ReleaseFacts,
     RuleState,
     SlotView,
+    hold_kind,
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
@@ -386,13 +388,13 @@ class EpisodeVersionRepository:
         cloud_file_id: Optional[str] = None,
     ) -> None:
         """Record the member's file state. ``cloud_file_id`` records the file
-        now under the official name for it; a trashed or missing file has
-        no id any more."""
+        now under the official name for it; a trashed or missing file has no
+        id any more, and the owner is asked nothing about it."""
         values: dict = {"file_state": state}
         if file_size is not None:
             values["file_size"] = file_size
         if state in GONE_FILE_STATES:
-            values["cloud_file_id"] = None
+            values |= {"cloud_file_id": None, "hold_reason": None, "hold_detail": None}
         elif cloud_file_id is not None:
             values["cloud_file_id"] = cloud_file_id
         await self.session.execute(
@@ -416,6 +418,39 @@ class EpisodeVersionRepository:
                 update(EpisodeSlot).where(getattr(EpisodeSlot, column) == member_id)
                 .values(**{column: None}, version=EpisodeSlot.version + 1, updated_at=datetime.now(timezone.utc))
                 .execution_options(synchronize_session=False))
+
+    async def end_questions(self, lost: Collection[int]) -> set[int]:
+        """Inside the turn in which these versions lose their files, before
+        that is written (``lose_file``, ``files_go``; it clears what the owner
+        was asked about them): the questions about others that were asked
+        because of them are over. Those are whether another replaces the one
+        in use, once none is, and which of several names was misread, once
+        only one of those is left. Returns the torrents of the others. They
+        leave the episode, so that the planner decides about them as about
+        new ones, but for one the owner put there."""
+        over: dict[int, SlotMember] = {}
+        slots = {slot_id: await self.get_slot(slot_id, fresh=True) for slot_id in await self._slots_of(lost)}
+        for slot_id, members in (await self.members_of_slots(slots)).items():
+            misread = [m for m in members if m.hold_reason is HoldReason.MULTI_CANDIDATES]
+            left = [m for m in misread if m.id not in lost]
+            ended = left if len(left) == 1 < len(misread) else []
+            if slots[slot_id].active_member_id in {None, *lost}:
+                ended += [m for m in members if m.id not in lost and m.hold_reason is not None
+                          and hold_kind(m.hold_reason) in (HoldKind.SAME_LINE, HoldKind.OTHER_LINE)]
+            over |= {member.id: member for member in ended}
+        torrents = {member.torrent_id for member in over.values() if member.torrent_id is not None}
+        assigned = await self.assigned_keys(torrents)
+        for member in over.values():
+            if member.torrent_id in assigned:
+                await self.clear_hold(member.id, member.version)
+        await self.delete_members([m.id for m in over.values() if m.torrent_id not in assigned])
+        return torrents
+
+    async def _slots_of(self, member_ids: Collection[int]) -> set[int]:
+        found: set[int] = set()
+        for chunk in in_chunks(member_ids):
+            found.update(await self.session.scalars(select(SlotMember.slot_id).where(SlotMember.id.in_(chunk))))
+        return found
 
     async def _update_member(self, member_id: int, expected_version: int, **values) -> bool:
         result = await self.session.execute(

@@ -207,7 +207,6 @@ async def desk(tmp_path, monkeypatch):
         await conn.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     client = FakeClient("5.1.4")
-    monkeypatch.setattr("module.services.downloader.qbittorrent._last_rename", float("-inf"))
     with patch("module.services.downloader.qbittorrent.Client", return_value=client):
         qb = QBittorrentDownloader("http://qb", "u", "p", False)
     monkeypatch.setattr(settings.downloader, "type", "qbittorrent")

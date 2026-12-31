@@ -605,7 +605,7 @@ async def test_n12_a_delete_the_downloader_refuses_is_said_and_asked_again(
 ):
     await _feed(db_session, 1, url, aggregate=aggregate)
     await _rule(db_session, 10, rss_id=1)
-    downloader.torrents_delete.side_effect = lambda files: Deleted(held=frozenset(files))
+    downloader.torrents_delete.side_effect = lambda files, put_in: Deleted(held=frozenset(files))
 
     result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 

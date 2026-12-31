@@ -12,6 +12,7 @@ The rules in plain words and the tests that enforce them are in `docs/agents/car
 - `NewestOnly.cfg` (`OfficialFirst = FALSE`): the card reads the torrent's newest download only. A failed re-download hides an episode whose video is in the library.
 - `CloudUpgrades.cfg`: the snapshot may add a done episode. One whose first download broke and is queued again stays counted from an old scan.
 - `DropUnscanned.cfg`: a scan replaces the whole snapshot. Disable a card with a known error, let a scan run, enable it, and it reads all done.
+- `KeepsTheLost.cfg` (`WritesLoss = FALSE`): the settle found the files of a download gone and kept `renamed_at`, so the card went on counting it. No scan sees such a loss: qBittorrent lists the file as whole (`silent`).
 
 ## Keeping the model true
 
@@ -22,6 +23,7 @@ The rules in plain words and the tests that enforce them are in `docs/agents/car
 ## Not covered
 
 - More than one episode, more than two downloads of it, or more than two clock ticks (three with one download).
+- A collection of which some videos are gone: `renamed_file_count` counts those that are there (`test_lost_on_disk.py`).
 - `Shown` is the count the card has when enabled; a disabled card shows none.
 - When the ledger tick makes the database's `Complete`: it may happen at any step.
 - The Torrents window.

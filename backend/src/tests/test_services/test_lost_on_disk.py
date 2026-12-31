@@ -12,6 +12,8 @@ import pytest
 from sqlalchemy import update
 
 from module.api.v1 import bangumi as bangumi_api
+from module.domain.episode_versions import HoldReason
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     MemberFileState,
@@ -19,7 +21,10 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
-from module.services import bangumi_download, version_center
+from module.repositories.torrent import TorrentRepository
+from module.services import bangumi_download, bangumi_rules, version_center
+from module.services.card_status import list_cards
+from module.services.shown import Shown
 from tests.show_rig import LIBRARY, NAME, Died
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -68,6 +73,31 @@ async def switch_to(rig, torrent: int) -> None:
 async def retry(rig, swap: int):
     async with rig.maker() as s:
         return await version_center.retry_swap(s, swap)
+
+
+async def press_retry(rig, torrent: int) -> None:
+    async with rig.maker() as s:
+        assert (await bangumi_api.retry_rename_conflict(torrent, session=s)).status_code == 200
+
+
+async def look_again(rig, card: int) -> None:
+    """The owner asks for the names of the card's files again."""
+    async with rig.maker() as s:
+        assert (await bangumi_api.retrigger_rename(card, session=s)).status_code == 200
+
+
+async def pin_in_use(rig, torrent: int) -> None:
+    async with rig.maker() as s:
+        slot = await rig.slot(torrent)
+        await EpisodeVersionRepository(s).set_pinned(slot.id, slot.active_member_id, slot.version)
+        await s.commit()
+
+
+async def counted(rig) -> tuple[int, int]:
+    """The episodes the homepage calls complete, and all it has."""
+    async with rig.maker() as s:
+        [card] = await list_cards(s)
+    return card.completed_count, card.episode_count
 
 
 async def not_renamed(rig) -> dict[int, tuple[str, str | None]]:
@@ -232,6 +262,147 @@ async def test_such_a_switch_ends_the_same_whatever_call_was_cut_off(rig, cut, n
     assert rig.disk() == {OFFICIAL: "v2"}
     await is_in_use(rig, v2)
     assert (await rig.torrent(v1)).hash not in rig.client.torrents
+
+
+@pytest.mark.parametrize("nth", range(1, 11))
+async def test_the_look_at_the_new_file_is_the_last_thing_before_the_old_one_goes(rig, monkeypatch, nth):
+    """The new file goes from the disk right after the ``nth`` listing that
+    shows it, unless the delete is the very next call."""
+    card, v1 = await first_version(rig)
+    await rig.release(card, V2, minutes=60, label="v2")
+    path = f"{LIBRARY}/{SEASON}/{V2}.mkv"
+    seen, armed, sent = 0, False, []
+
+    def watched(name, call):
+        def run(*args, **kwargs):
+            nonlocal seen, armed
+            if armed:
+                armed = False
+                if name == "torrents_delete":
+                    sent.append("right after the look")
+                else:
+                    rig.client.lose(path)
+            elif name == "torrents_delete":
+                sent.append("v2" if path in rig.client.disk else "the only one")
+            answer = call(*args, **kwargs)
+            if name == "app_get_directory_content" and path in answer and not sent:
+                seen += 1
+                armed = seen == nth
+            return answer
+        return run
+
+    for name in ("torrents_info", "torrents_files", "app_get_directory_content", "torrents_export",
+                 "torrents_delete", "torrents_rename_file"):
+        monkeypatch.setattr(rig.client, name, watched(name, getattr(rig.client, name)))
+    await ticks(rig)
+
+    assert seen >= nth, "the switch looks less often"
+    assert "the only one" not in sent
+    assert set(rig.disk().values()) in ({"v1"}, {"v2"})
+
+
+@pytest.mark.parametrize("cut", ["killed", "timed out"])
+@pytest.mark.parametrize("old", ["there", "lost"])
+async def test_a_delete_without_an_answer_never_takes_the_file_that_follows(rig, monkeypatch, old, cut):
+    """qBittorrent before 5.2 deletes what has the names a moment after it
+    answers. The answer was lost, and the new version had the name by then;
+    or the old file was still there, and read as somebody else's."""
+    card, v1 = await first_version(rig)
+    await pin_in_use(rig, v1)
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    await switch_to(rig, v2)
+    if old == "lost":
+        await rig.lose(v1)
+    delete = rig.client.torrents_delete
+
+    def unanswered(**asked):
+        monkeypatch.setattr(rig.client, "torrents_delete", delete)
+        delete(**asked)
+        raise Died() if cut == "killed" else TimeoutError()
+
+    monkeypatch.setattr(rig.client, "torrents_delete", unanswered)
+    try:
+        await rig.tick()
+    except Died:
+        pass
+    await ticks(rig)
+
+    assert rig.disk() == {OFFICIAL: "v2"}
+    assert [(s.step, s.error_code) for s in await rig.swaps()] == [(SwapStep.DONE, None)]
+    await is_in_use(rig, v2)
+
+
+async def test_a_text_file_of_a_lost_version_does_not_keep_it_in_use(rig):
+    """Any file of the old torrent that is no subtitle was its video."""
+    card, v1 = await first_version(rig, files=[f"{V1}.mkv", "notes.txt"], root="v1")
+    await pin_in_use(rig, v1)
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    await switch_to(rig, v2)
+    await rig.lose(v1, ".mkv")
+    await rig.lose(v2)
+    await ticks(rig)
+
+    [swap] = await rig.swaps()
+    assert (swap.step, swap.error_code) == (SwapStep.FAILED, "source_lost")
+    assert (await page(rig, v1))["slot"]["active"] is None
+
+
+# A name that is taken from a file that is gone
+
+
+async def lost_and_replaced(rig) -> tuple[int, int, int]:
+    """v1 is gone, v2 has the episode and its name; the torrent of v1 is held."""
+    card, v1 = await first_version(rig)
+    await rig.lose(v1)
+    await look_again(rig, card)
+    await rig.tick()
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    await is_in_use(rig, v2)
+    return card, v1, v2
+
+
+async def test_a_version_put_back_under_the_name_it_was_given_can_be_switched_to(rig):
+    """That name had no extension: the page listed a version that could be
+    switched to, and no switch ever found a video of it."""
+    _, v1, _ = await lost_and_replaced(rig)
+    info_hash = (await rig.torrent(v1)).hash
+    [name] = rig.client.torrents[info_hash].names
+    rig.client.disk[f"{LIBRARY}/{SEASON}/{name}"] = info_hash
+    await press_retry(rig, v1)
+    await ticks(rig)
+    assert await rig.status(v1) == ("standby", None, None)
+
+    await switch_to(rig, v1)
+    await ticks(rig)
+
+    assert [(s.step, s.error_code) for s in await rig.swaps()] == [(SwapStep.DONE, None)]
+    assert rig.disk() == {OFFICIAL: "v1"}
+
+
+async def test_the_name_it_is_given_is_nobodys(rig):
+    """The file the owner has under that name was taken for the lost one, and
+    went with its torrent."""
+    card, v1 = await first_version(rig)
+    info_hash = (await rig.torrent(v1)).hash
+    await rig.lose(v1)
+    theirs = [f"{info_hash}-0.old", f"{info_hash}-0.old.mkv"]
+    for name in theirs:
+        rig.put(f"{LIBRARY}/{SEASON}", name)
+    await look_again(rig, card)
+    await rig.tick()
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    assert rig.disk()[OFFICIAL] == "v2" and await rig.status(v2) == DONE
+
+    async with rig.maker() as s:
+        shown = Shown(cards={card: (await rig.card(card)).version})
+        assert (await bangumi_rules.disable_rule(s, card, True, shown)).status_code == 200
+    await ticks(rig)
+    assert rig.client.torrents == {}
+    assert sorted(rig.in_folder(SEASON)) == sorted(theirs)
 
 
 # 3. In use and done
@@ -430,6 +601,22 @@ async def test_before_5_0_a_switch_that_would_delete_says_why_it_does_not(rig):
     await is_in_use(rig, v2)
 
 
+async def test_before_5_0_the_owners_own_delete_is_over_before_its_name_is_given(rig):
+    """What the page tells the owner to do, and "Try again" right after it:
+    qBittorrent answers before the file goes, and shows no file."""
+    rig.client.version = "4.6.7"
+    card, v1 = await first_version(rig)
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    [swap] = await rig.swaps()
+    rig.client.torrents_delete(True, [(await rig.torrent(v1)).hash])
+    assert (await retry(rig, swap.id)).status_code == 202
+    await ticks(rig)
+
+    assert rig.disk() == {OFFICIAL: "v2"}
+    await is_in_use(rig, v2)
+
+
 async def test_before_5_0_keeping_the_current_one_deletes_nothing(rig):
     rig.client.version = "4.6.7"
     _, theirs = await held_beside(rig)
@@ -478,6 +665,31 @@ async def test_a_switch_never_puts_another_video_of_the_torrent_under_the_name(r
     assert "E09" in swap.error_detail
     assert rig.in_folder(SEASON)["Show S01E06.mkv"] == "v1"
     await is_in_use(rig, v1)
+
+
+async def test_keeping_the_current_one_looks_at_its_episode_and_not_at_its_extras(rig):
+    """A menu the owner deselected is not there, and never was: the version
+    in use is."""
+    menu = "Extras/[Group] Show - 01 Menu.mkv"
+    _, v2 = await with_a_menu(rig, menu, f"{V2}.mkv", f"{V2}.mkv")
+    await switch_to(rig, v2)
+    await ticks(rig)
+    rig.client.deselect((await rig.torrent(v2)).hash, 0)
+    [other] = await rig.show("Else")
+    slot = await rig.slot(v2)
+    async with rig.maker() as s:
+        await s.execute(update(Bangumi).where(Bangumi.id == other).values(
+            series_id=slot.series_id, group_name="B", mikan_subgroup_id=2))
+        await EpisodeVersionRepository(s).set_pinned(slot.id, None, slot.version)
+        await s.commit()
+    theirs = await rig.release(other, "[B] Show - 06 [1080P]", subgroup=2, minutes=90, label="b1")
+    await ticks(rig)
+    assert (await rig.member(theirs)).hold_reason == "other_group"
+
+    answer = await keep_current(rig, theirs)
+
+    assert answer.status_code == 200, answer.msg_en
+    assert rig.disk() == {OFFICIAL: "v2"}
 
 
 # 7. The version switched to is gone before anything was done
@@ -546,6 +758,262 @@ async def test_the_settle_says_that_a_file_is_gone_and_never_that_it_is_in_place
     title = "New Show" if change == "new title" else "Show"
     assert rig.disk() == {f"{title}/Season 1/{title} S01E06.mkv": "v2"}
     assert (await rig.slot(v2)).active_member_id == (await rig.member(v2)).id
+
+
+OTHER = "[Other] Show - 06 [1080P]"
+
+
+@pytest.mark.parametrize("asked", [False, True], ids=["nobody asked", "asked in the same step"])
+async def test_a_file_in_use_that_is_gone_is_lost_once_another_release_is_decided_about(rig, asked):
+    """The settle believed its rows: the new release was held against a file
+    nobody has, and the owner asked to choose between the two."""
+    card, v1 = await first_version(rig)
+    await rig.lose(v1)
+    if asked:
+        await look_again(rig, card)
+    other = await rig.release(card, OTHER, minutes=60, subgroup=2, label="other")
+    await ticks(rig)
+
+    assert rig.disk() == {OFFICIAL: "other"}
+    await is_in_use(rig, other)
+    assert (await rig.member(other)).hold_reason is None
+    assert (await rig.member(v1)).file_state == MemberFileState.MISSING
+    assert await not_renamed(rig) == {v1: ("conflict", "file_gone")}
+
+
+async def test_what_is_left_of_it_stays_in_qbittorrent_under_another_name(rig):
+    """Another group's release does not replace it by itself, so nobody asked
+    to delete it. A recheck brings its video back next to the new one."""
+    [card] = await rig.show()
+    v1 = await rig.release(card, V1, [f"{V1}.mkv", "notes.txt"], root="v1", label="v1")
+    await rig.tick()
+    await rig.lose(v1, ".mkv")
+    other = await rig.release(card, OTHER, minutes=60, subgroup=2, label="other")
+    await ticks(rig)
+
+    assert rig.in_folder(SEASON) == {"Show S01E06.mkv": "other", "notes.txt": "v1"}
+    await is_in_use(rig, other)
+    assert await rig.swaps() == [] and await not_renamed(rig) == {v1: ("conflict", "file_gone")}
+    held = (await rig.downloader.held([(await rig.torrent(v1)).hash]))
+    assert "Show S01E06.mkv" not in {file.name for torrent in held.values() for file in torrent.files}
+
+
+@pytest.mark.parametrize("how", ["its torrent and file", "its torrent, and the file stays"])
+async def test_a_file_in_use_whose_torrent_went_is_lost_only_with_its_file(rig, how):
+    card, v1 = await first_version(rig)
+    info_hash = (await rig.torrent(v1)).hash
+    rig.client.torrents_delete(how == "its torrent and file", [info_hash])
+    rig.client.settle()
+    other = await rig.release(card, OTHER, minutes=60, subgroup=2, label="other")
+    await ticks(rig)
+
+    if how == "its torrent and file":
+        assert rig.disk() == {OFFICIAL: "other"}
+        await is_in_use(rig, other)
+        assert await not_renamed(rig) == {v1: ("conflict", "not_held")}
+    else:
+        assert rig.disk()[OFFICIAL] == "v1"
+        assert (await rig.member(other)).hold_reason == "other_group"
+        assert (await rig.slot(v1)).active_member_id == (await rig.member(v1)).id
+
+
+@pytest.mark.parametrize("nth", range(1, 9))
+@pytest.mark.parametrize("cut", ["killed", "timed out", "timed out before"])
+async def test_the_next_release_takes_the_episode_whatever_call_was_cut_off(rig, cut, nth):
+    card, v1 = await first_version(rig)
+    await rig.lose(v1)
+    other = await rig.release(card, OTHER, minutes=60, subgroup=2, label="other")
+    rig.downloader.fail_at(nth, Died() if cut == "killed" else TimeoutError(), lost=cut == "timed out before")
+    try:
+        await rig.tick()
+    except Died:
+        pass
+    assert len(rig.downloader.calls) >= nth, "the tick makes fewer calls"
+    rig.downloader.fail_at(None)
+    await ticks(rig, 4)
+
+    assert rig.disk() == {OFFICIAL: "other"}
+    await is_in_use(rig, other)
+    assert await not_renamed(rig) == {v1: ("conflict", "file_gone")}
+
+
+# A question about a version that is gone
+
+
+@pytest.mark.parametrize("lost", ["the held one", "the one in use"])
+async def test_a_question_between_two_versions_ends_when_one_is_gone(rig, lost):
+    """It went on, and "keep both" answered "Kept both" about one file."""
+    ours, theirs = await held_beside(rig)
+    gone, stays = (theirs, ours) if lost == "the held one" else (ours, theirs)
+    await rig.lose(gone)
+    await look_again(rig, (await rig.torrent(gone)).bangumi_id)
+    await ticks(rig)
+
+    member = await rig.member(theirs)
+    async with rig.maker() as s:
+        assert (await version_center.list_conflicts(s, None)).data["conflicts"] == []
+        answer = await version_center.resolve_conflict(s, member.slot_id, "keep_both", member.id)
+    assert (answer.status_code, answer.error_type) == (422, "member_not_held")
+    answer = await keep_current(rig, theirs)
+    assert (answer.status_code, answer.error_type) == (422, "member_not_held"), "nobody put it away before"
+    assert await not_renamed(rig) == {gone: ("conflict", "file_gone")}
+    assert (await rig.slot(stays)).active_member_id == (await rig.member(stays)).id
+    assert rig.in_folder(SEASON) == {"Show S01E01.mkv": "a1" if stays == ours else "b1"}
+    assert await rig.status(stays) == DONE
+
+
+async def test_the_switches_the_question_stopped_go_on_after_it(rig):
+    """A question about how names are read stops the switches of the whole show."""
+    card, v1 = await first_version(rig)
+    asked = await rig.release(card, NAME.format(ep=1), label="ep1")
+    await rig.tick()
+    async with rig.maker() as s:
+        member = await rig.member(asked)
+        assert await EpisodeVersionRepository(s).hold_member(
+            member.id, HoldReason.MULTI_CANDIDATES, "?", member.version)
+        await s.commit()
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    assert rig.disk()[OFFICIAL] == "v1"
+    assert await rig.status(v2) == ("standby", None, None)
+
+    await rig.lose(asked)
+    async with rig.maker() as s:
+        await TorrentRepository(s).settle_again([asked])
+        await s.commit()
+    await ticks(rig, 4)
+
+    assert rig.disk() == {OFFICIAL: "v2"}
+    await is_in_use(rig, v2)
+
+
+@pytest.mark.parametrize("gone", ["the other one asked about", "a bystander"])
+async def test_a_question_about_a_misread_name_ends_only_with_one_it_was_about(rig, gone):
+    """The owner is asked which of two was read as the wrong episode. The one
+    left is decided about again, but not because a third is gone."""
+    card, v1 = await first_version(rig)
+    old = await rig.release(card, V1.replace("1080P", "1080P][BIG5"), minutes=-60, label="old")
+    await rig.tick()
+    async with rig.maker() as s:
+        repo = EpisodeVersionRepository(s)
+        if (held := await rig.member(old)).hold_reason is not None:
+            assert await repo.clear_hold(held.id, held.version)
+        await s.commit()
+    asked = [await rig.release(card, name, minutes=60, label=label) for name, label in ((V2, "v2"), (V3, "v3"))]
+    await rig.tick()
+    assert [(await rig.member(torrent)).hold_reason for torrent in asked] == [HoldReason.MULTI_CANDIDATES] * 2
+    if gone == "a bystander":
+        async with rig.maker() as s:
+            held = await rig.member(asked[1])
+            assert await EpisodeVersionRepository(s).clear_hold(held.id, held.version)
+            await s.commit()
+    lost = old if gone == "a bystander" else asked[1]
+    await rig.lose(lost)
+    async with rig.maker() as s:
+        await TorrentRepository(s).settle_again([lost])
+        await s.commit()
+    await ticks(rig, 4)
+
+    assert (await rig.member(lost)).file_state is MemberFileState.MISSING
+    if gone == "a bystander":
+        assert (await rig.member(asked[0])).hold_reason is HoldReason.MULTI_CANDIDATES
+        await is_in_use(rig, v1)
+    else:
+        await is_in_use(rig, asked[0])
+
+
+# What the homepage counts
+
+
+def pack_of_three(rig, card: int):
+    return rig.release(card, "[Group] Show [01-03][1080P]", [f"{NAME.format(ep=ep)}.mkv" for ep in (1, 2, 3)],
+                       root="Pack", label="pack")
+
+
+async def test_a_collection_none_of_whose_videos_is_left_is_not_complete(rig):
+    """The homepage went on counting it."""
+    [card] = await rig.show()
+    pack = await pack_of_three(rig, card)
+    await rig.tick()
+    assert await counted(rig) == (1, 1)
+    there = dict(rig.client.disk)
+    await rig.lose(pack)
+    await look_again(rig, card)
+    await ticks(rig)
+    assert await rig.status(pack) == LOST
+    assert await counted(rig) == (0, 1)
+
+    rig.client.disk |= there
+    await press_retry(rig, pack)
+    await ticks(rig)
+    assert await rig.status(pack) == DONE and await counted(rig) == (1, 1)
+
+
+async def test_one_put_back_after_its_card_was_disabled_is_found_again(rig):
+    """The episodes of a disabled card are still there to watch: its files
+    are looked for as long as they were there once."""
+    [card] = await rig.show()
+    pack = await pack_of_three(rig, card)
+    await rig.tick()
+    there = dict(rig.client.disk)
+    await rig.lose(pack)
+    await look_again(rig, card)
+    await ticks(rig)
+    async with rig.maker() as s:
+        shown = Shown(cards={card: (await rig.card(card)).version})
+        assert (await bangumi_rules.disable_rule(s, card, False, shown)).status_code == 200
+
+    rig.client.disk |= there
+    await press_retry(rig, pack)
+    await ticks(rig)
+    assert await rig.status(pack) == DONE
+
+
+# A file the owner deselected in qBittorrent
+
+
+@pytest.mark.parametrize("files", [[f"{V1}.mkv"], [f"{V1}.mkv", "notes.txt"]], ids=["alone", "beside another file"])
+async def test_a_video_deselected_in_qbittorrent_is_not_there_until_it_is_selected_and_comes(rig, files):
+    """The torrent is complete without it: the settle named a file nobody has,
+    and the episode was in use."""
+    [card] = await rig.show()
+    v1 = await rig.release(card, V1, files, root="v1" if len(files) > 1 else None, label="v1")
+    info_hash = (await rig.torrent(v1)).hash
+    rig.client.deselect(info_hash, 0)
+    await ticks(rig)
+    assert await rig.status(v1) == LOST and await not_renamed(rig) == {v1: ("conflict", "file_gone")}
+    assert await counted(rig) == (0, 1)
+
+    # The ways out the page names.
+    rig.client.torrents_file_priority(info_hash, [0], 1)
+    await press_retry(rig, v1)
+    await ticks(rig)
+    assert await rig.status(v1) == ("pending", None, None) and await not_renamed(rig) == {}
+    rig.client.comes(info_hash, 0)
+    await ticks(rig)
+    await is_in_use(rig, v1)
+    assert await counted(rig) == (1, 1)
+
+
+async def test_the_next_release_takes_the_place_of_a_deselected_one(rig):
+    [card] = await rig.show()
+    v1 = await rig.release(card, V1, [f"{V1}.mkv", "notes.txt"], root="v1", label="v1")
+    rig.client.deselect((await rig.torrent(v1)).hash, 0)
+    await ticks(rig)
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+    await is_in_use(rig, v2)
+
+
+async def test_a_pack_with_a_deselected_episode_is_settled_for_the_others(rig):
+    [card] = await rig.show()
+    pack = await pack_of_three(rig, card)
+    info_hash = (await rig.torrent(pack)).hash
+    rig.client.deselect(info_hash, 1)
+    await ticks(rig)
+
+    assert rig.in_folder(SEASON) == {"Show S01E01.mkv": "pack", "Show S01E03.mkv": "pack"}
+    assert await rig.status(pack) == LOST and (await rig.torrent(pack)).renamed_file_count == 2
 
 
 async def test_a_file_that_is_gone_is_let_go_or_downloaded_again(rig):

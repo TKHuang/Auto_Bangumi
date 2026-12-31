@@ -87,6 +87,7 @@ from module.services.download_removal import (
     remove_put_away,
 )
 from module.services.downloader.interface import HeldTorrent, LibraryAway, Presence
+from module.services.episode_slots import lose_release
 
 logger = logging.getLogger(__name__)
 
@@ -1014,7 +1015,7 @@ async def _put_away_before(
         return None
     repo = EpisodeVersionRepository(session)
     member = await repo.get_member(member_id, fresh=True)
-    if member is None or member.slot_id != slot_id or member.hold_reason is not None or not member.file_gone:
+    if member is None or member.slot_id != slot_id or member.file_state is not MemberFileState.TRASHED:
         return None
     torrent = await repo.torrent_of_member(member_id)
     return (torrent.name, Owed(hashes=(torrent.hash,))) if torrent is not None and torrent.hash else None
@@ -1064,7 +1065,7 @@ def _in_use_is_not_there(
     if not in_use.ours:
         return _nothing_changed("The version in use is a torrent of your own in qBittorrent",
                                 "使用中的版本在 qBittorrent 里是你自己的种子")
-    there = {file.presence for file in in_use.videos} or {Presence.GONE}
+    there = {file.presence for file in in_use.videos_of(slot.official_name)} or {Presence.GONE}
     if Presence.GONE in there:
         return _nothing_changed("The file of the version in use is no longer on the disk",
                                 "使用中的版本，文件已经不在硬盘上")
@@ -1168,7 +1169,7 @@ async def let_go(session: AsyncSession, torrent_id: int) -> ResponseModel:
     if members and await repo.swap_changed_files({slot.series_id for slot in slots.values()}):
         return _in_flight()
     for member in members:
-        await repo.lose_file(member.id)
+        await lose_release(session, member.id)
     await torrents.nothing_to_settle([torrent_id])
     await session.commit()
     _wake()

@@ -341,6 +341,35 @@ async def test_a_removal_cut_off_while_the_disk_is_away_loses_no_file(rig, how, 
     assert rig.disk() == {} and rig.client.torrents == {} and await owed(rig) == []
 
 
+@pytest.mark.parametrize("ask", ["delete", "edit"])
+async def test_a_disk_mounted_below_the_library_is_waited_for_too(rig, goes, ask):
+    """The library lists the folder of another disk and so was seen: every
+    file on the one that is away read as deleted."""
+    nas = f"{LIBRARY}/NAS"
+    [other], [card] = await rig.show("Else"), await rig.show(root_path=f"{nas}/Show")
+    await rig.release(other, "[Group] Else - 01 [1080P]", label="else")
+    v1 = await rig.release(card, V1, label="v1")
+    await rig.tick()
+    before = rig.disk()
+    goes(nas)
+
+    if ask == "delete":
+        assert "1 torrent is not deleted yet" in (await delete(rig, card)).msg_en
+    else:
+        assert (await rig.edit(card, offset=1)).status_code == 200
+    await ticks(rig)
+    assert await not_renamed(rig) == {}
+    if ask == "edit":
+        assert (await rig.member(v1)).file_state == MemberFileState.READY
+    rig.client.back()
+    assert rig.disk() == before
+    await ticks(rig)
+
+    left = {} if ask == "delete" else {"NAS/Show/Season 1/Show S01E02.mkv": "v1"}
+    assert rig.disk() == {"Else/Season 1/Else S01E01.mkv": "else"} | left
+    assert await owed(rig) == []
+
+
 async def test_files_that_stayed_are_listed_while_the_disk_is_away(rig, goes):
     """They read as gone and left the page, and came back with the disk."""
     [card], [other] = await rig.show(), await rig.show("Else")

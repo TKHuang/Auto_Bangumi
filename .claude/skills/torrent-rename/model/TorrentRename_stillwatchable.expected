@@ -1,0 +1,5 @@
+# Before the fix in _values: a release whose every video was found gone kept
+# renamed_at, so the homepage went on counting it, and nothing told it from one
+# that is there.
+LostIsNotWatchable fail
+WatchableStays pass

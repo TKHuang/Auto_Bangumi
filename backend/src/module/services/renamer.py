@@ -22,10 +22,15 @@ An edit only writes what is wanted and marks the show's rows ``pending``
    ``pending`` and the next step settles them.
 
 What is there is what the disk shows (``Presence``): a video that is gone from
-it is told as ``file_gone``, whatever its torrent says. Its release is missing
-and not in use from that turn on, so another one takes the episode; the other
-files of a pack are settled as usual. A disk that is away shows nothing: the
-step stops there (``LibraryAway``), writes nothing, and a later tick goes on.
+it is told as ``file_gone``, whatever its torrent says. One turn writes all
+that follows: its release is missing and not in use, what waited for the
+owner's answer because of it is decided again (``lose_release``), and its row
+counts nothing to watch. The other files of a pack are settled as usual. The
+row of a release in use asks for nothing, so a step that decides about its
+episode looks for it first (``_in_use_gone``): the new one takes the episode
+of one that is gone, by a switch when it is a newer version of that. A disk
+that is away shows nothing: the step stops there (``LibraryAway``), writes
+nothing, and a later tick goes on.
 
 A torrent of the owner's own (``HeldTorrent.ours``) is never touched, though it
 has the hash of a release: it is told as ``owners``, and for the episode it is
@@ -34,10 +39,10 @@ not there. A file two torrents may have written is touched for neither
 
 So a step may stop anywhere: what a lost answer did is what the next one
 observes. What is left to do is told by ``rename_status``
-(``TorrentRepository.to_settle``); ``renamed_at`` is when the episode was first
-there to watch and is never cleared. A release another one has the episode of
-is written down as ``standby``, so a tick with nothing to do asks the
-downloader nothing.
+(``TorrentRepository.to_settle``); ``renamed_at`` is since when an episode of
+the torrent is there to watch, and stays until all of it is gone. A release
+another one has the episode of is written down as ``standby``, so a tick with
+nothing to do asks the downloader nothing.
 
 A subtitle never stands in the way of its video: with the video in place the
 episode is, and ``subtitle`` only says what is left beside it.
@@ -55,7 +60,7 @@ import logging
 import posixpath
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
@@ -71,6 +76,7 @@ from module.concurrency.mutation import (
 )
 from module.domain.episode_naming import slot_key_of
 from module.domain.episode_versions import EpisodeKey, SwitchRules
+from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.torrent import RenameError, RenameStatus, Torrent
 from module.domain.show_layout import (
     FileRef,
@@ -91,8 +97,10 @@ from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import (
     FileIdentity,
+    HeldFile,
     HeldTorrent,
     LibraryAway,
+    Moved,
     Presence,
     PutIn,
     RenameOutcome,
@@ -100,10 +108,12 @@ from module.services.downloader.interface import (
 )
 from module.services.episode_slots import (
     Candidate,
+    GoneRelease,
     PlanKind,
     PlanResult,
     SlotPlanner,
     VersionPlan,
+    lose_release,
     release_facts_of,
 )
 
@@ -200,6 +210,11 @@ class _Result:
     in_place: bool = False
     """Its videos are where the rule says, under their names."""
 
+    @property
+    def lost(self) -> bool:
+        """For its episode it is not there any more."""
+        return self.error in (RenameError.FILE_GONE, RenameError.OWNERS) and not self.in_place
+
 
 _STANDS_BY = _Result(RenameStatus.STANDBY)
 _COMES = _Result(RenameStatus.PENDING)
@@ -246,6 +261,24 @@ class _Folder:
     def shared(self) -> set[str]:
         """The torrents with a file there another one may have written too."""
         return {file.owner_hash for file in self.files if file.shared and file.owner_hash}
+
+    def has_video(self, official_name: str, of: Iterable[Optional[str]] | None = None) -> bool:
+        """A video has the name there (one of these torrents, or None: of no
+        torrent)."""
+        return any(
+            is_video(file.name) and posixpath.splitext(file.name)[0] == official_name
+            for file in self.files if of is None or file.owner_hash in of)
+
+
+@dataclass(frozen=True)
+class _New:
+    """A video that is there and the one episode of its torrent."""
+
+    unit: _Unit
+    folder: _Folder
+    video: HeldFile
+    names: TorrentNames
+    key: EpisodeKey
 
 
 class RenamerService:
@@ -317,7 +350,7 @@ class RenamerService:
         rows: dict[str, list[_Row]] = defaultdict(list)
         shared: list[_Row] = []
         for t in due:
-            row = _Row(t.id, t.bangumi_id, t.hash, t.name or "", t.renamed_at is not None,
+            row = _Row(t.id, t.bangumi_id, t.hash, t.name or "", t.was_named,
                        RenameStatus(t.rename_status), t.rename_error, t.pikpak_cloud_path, t.moving_to)
             settler = settlers[t.hash]
             own = settler.series_id == series_id and by_id[settler.torrent.bangumi_id].like(by_id[t.bangumi_id])
@@ -369,7 +402,9 @@ class RenamerService:
                 _judge_absent(unit, folders, step, owners=unit.hash in held)
         names = await self._names(downloader, folders)
         if any(names.values()):
-            found = await self._plan_versions(wanted, folders, names)
+            new = list(self._new_videos(wanted, folders, names))
+            gone = await self._in_use_gone(downloader, wanted, new)
+            found = await self._plan_versions(wanted, folders, new, gone)
             if found is None:
                 return
             planned.plans, planned.holds = found.plans, found.holds
@@ -380,7 +415,7 @@ class RenamerService:
 
     async def _move(
         self, downloader: Any, wanted: _Wanted, held: Mapping[str, HeldTorrent]
-    ) -> Optional[tuple[_Wanted, dict[str, HeldTorrent], dict[str, RenameOutcome]]]:
+    ) -> Optional[tuple[_Wanted, dict[str, HeldTorrent], dict[str, Moved]]]:
         """Send each torrent that is in another folder to its own, and wait a
         little for them to land. Returns the rows as they are then, those
         observed again and what the downloader answered for each; None, with
@@ -400,7 +435,7 @@ class RenamerService:
             await self.session.commit()
             if not unchanged:
                 return None
-        answers: dict[str, RenameOutcome] = {}
+        answers: dict[str, Moved] = {}
         for folder, hashes in batches.items():
             logger.info("[Settle] Moving %s torrent(s) to %s", len(hashes), folder)
             try:
@@ -417,7 +452,7 @@ class RenamerService:
             now = await downloader.held([unit.hash for unit in moving], wanted.put_in)
             landing = any(
                 unit.hash in now and (now[unit.hash].moving or (
-                    answers.get(unit.hash) is RenameOutcome.OK and away(unit, now)))
+                    answers.get(unit.hash) == Moved(RenameOutcome.OK) and away(unit, now)))
                 for unit in moving
             )
             if not landing or time.monotonic() >= deadline:
@@ -500,8 +535,57 @@ class RenamerService:
                     _original_names[unit.hash], unit.name, unit.card.rule, unit.episode, unit.title)
         return names
 
-    async def _plan_versions(
+    def _new_videos(
         self, wanted: _Wanted, folders: Mapping[str, _Folder], names: Mapping[str, Optional[TorrentNames]],
+    ) -> Iterator[_New]:
+        for folder in folders.values():
+            for unit, torrent in folder.there:
+                got = names[unit.hash]
+                if got is None or got.episode is None or self.rules.unmanaged(unit.card.own_folder):
+                    continue
+                [index] = got.videos
+                video = next(f for f in torrent.files if f.index == index)
+                if video.presence is not Presence.GONE:
+                    key = EpisodeKey(wanted.series_id, unit.card.rule.season, slot_key_of(got.episode))
+                    yield _New(unit, folder, video, got, key)
+
+    async def _in_use_gone(
+        self, downloader: Any, wanted: _Wanted, new: Iterable[_New]
+    ) -> dict[int, GoneRelease]:
+        """By slot, of the episodes to decide about, the releases in use whose
+        file nobody finds: it is not in the folder, and qBittorrent says that
+        it is gone, or has no such torrent of AutoBangumi's while the disk is
+        seen. One it cannot look for, or that is still to come, is not."""
+        by_key: dict[EpisodeKey, list[_New]] = defaultdict(list)
+        for one in new:
+            by_key[one.key].append(one)
+        missing: list[tuple[EpisodeSlot, Torrent, bool]] = []
+        for key, slot in (await self.slots.slots_by_keys(by_key)).items():
+            if slot.active_member_id is None or any(one.folder.has_video(slot.official_name) for one in by_key[key]):
+                continue
+            torrent = await self.slots.torrent_of_member(slot.active_member_id)
+            if torrent is not None and torrent.hash and all(one.unit.hash != torrent.hash for one in by_key[key]):
+                seen = any(one.video.presence is Presence.THERE for one in by_key[key])
+                missing.append((slot, torrent, seen))
+        await self.session.commit()
+        if not missing:
+            return {}
+        held = await downloader.held(sorted({torrent.hash for _, torrent, _ in missing}), wanted.put_in)
+        gone: dict[int, GoneRelease] = {}
+        for slot, torrent, seen in missing:
+            now = held.get(torrent.hash)
+            if now is None or not now.ours:
+                error = (RenameError.OWNERS if now else RenameError.NOT_HELD) if seen else None
+            else:
+                videos = now.videos_of(slot.official_name)
+                error = RenameError.FILE_GONE if videos and all(
+                    file.presence is Presence.GONE for file in videos) else None
+            if error is not None:
+                gone[slot.id] = GoneRelease(slot.active_member_id, torrent.id, error)
+        return gone
+
+    async def _plan_versions(
+        self, wanted: _Wanted, folders: Mapping[str, _Folder], new: Iterable[_New], gone: Mapping[int, GoneRelease],
     ) -> Optional[PlanResult]:
         """In one turn: which release of each episode has its official name.
         None when the show was changed meanwhile."""
@@ -513,32 +597,27 @@ class RenamerService:
         sizes: dict[str, int] = {}
         for folder in folders.values():
             sizes |= _video_sizes(folder.files)
-            for unit, torrent in folder.there:
-                got = names[unit.hash]
-                if got is None or got.episode is None or self.rules.unmanaged(unit.card.own_folder):
-                    continue
-                row = await self.session.get(Torrent, unit.release)
-                card = await cards.get_by_id(unit.card.id)
-                if row is None or card is None:
-                    continue
-                [index] = got.videos
-                now = next(f for f in torrent.files if f.index == index)
-                if now.presence is Presence.GONE:
-                    continue
-                facts = release_facts_of(row, card, _original_names[unit.hash][index], now.size,
-                                         torrent_name=row.name or posixpath.splitext(now.name)[0])
-                if facts is None:
-                    continue
-                key = EpisodeKey(wanted.series_id, unit.card.rule.season, slot_key_of(got.episode))
-                own = next((f.file_id for f in folder.files if f.owner_hash == unit.hash and f.name == now.name), None)
-                candidates.append(Candidate(row.id, key, got.names[index], facts, unit.card.rule.title, own))
-        return await self.planner.plan(candidates, sizes)
+        for one in new:
+            unit, video = one.unit, one.video
+            row = await self.session.get(Torrent, unit.release)
+            card = await cards.get_by_id(unit.card.id)
+            if row is None or card is None:
+                continue
+            facts = release_facts_of(row, card, _original_names[unit.hash][video.index], video.size,
+                                     torrent_name=row.name or posixpath.splitext(video.name)[0])
+            if facts is None:
+                continue
+            own = next(
+                (f.file_id for f in one.folder.files if f.owner_hash == unit.hash and f.name == video.name), None)
+            candidates.append(
+                Candidate(row.id, one.key, one.names.names[video.index], facts, unit.card.rule.title, own))
+        return await self.planner.plan(candidates, sizes, gone)
 
     # What is done about it
 
     async def _name_folder(
         self, downloader: Any, put_in: PutIn, path: str, folder: _Folder,
-        names: Mapping[str, Optional[TorrentNames]], answers: Mapping[str, RenameOutcome], step: _Step,
+        names: Mapping[str, Optional[TorrentNames]], answers: Mapping[str, Moved], step: _Step,
     ) -> None:
         """Rename the files of one folder and say what each torrent there is."""
         to_name: dict[str, tuple[_Unit, HeldTorrent, TorrentNames]] = {}
@@ -582,7 +661,7 @@ class RenamerService:
                 step.results[info_hash] = result
         leaving = {rename.old for rename in plan.renames}
         for unit, torrent in folder.refused:
-            result = _judge_refused(unit, torrent, answers.get(unit.hash), folder.files, leaving)
+            result = _judge_refused(torrent, answers.get(unit.hash), leaving)
             if result is not None:
                 step.results[unit.hash] = result
 
@@ -637,9 +716,9 @@ class RenamerService:
                     result = None
             if result is None:
                 continue
-            if result.error in (RenameError.FILE_GONE, RenameError.OWNERS) and not result.in_place:
+            if result.lost:
                 for member in await self.slots.members_of_torrent(unit.release):
-                    await self.slots.lose_file(member.id)
+                    await lose_release(self.session, member.id)
             plan = step.plans.get(unit.release)
             if plan is None:
                 continue
@@ -703,7 +782,7 @@ def _to_land(torrent: HeldTorrent) -> set[str]:
 def _was_there(torrent: Torrent) -> bool:
     """The downloader had it once: its files got their names, or something
     was in their way."""
-    return torrent.renamed_at is not None or torrent.rename_status is RenameStatus.ERROR
+    return torrent.was_named or torrent.rename_status is RenameStatus.ERROR
 
 
 def _judge_absent(unit: _Unit, folders: Mapping[str, _Folder], step: _Step, *, owners: bool) -> None:
@@ -715,20 +794,14 @@ def _judge_absent(unit: _Unit, folders: Mapping[str, _Folder], step: _Step, *, o
     if not (named_before or owners or any(row.status is RenameStatus.ERROR for row in unit.rows)):
         return
     name = unit.official_name or name_unseen(unit.name, unit.card.rule)
-    in_place = named_before and any(
-        is_video(file.name) and posixpath.splitext(file.name)[0] == name
-        for file in folders[unit.card.folder].files if file.owner_hash in (None, unit.hash)
-    )
+    in_place = named_before and folders[unit.card.folder].has_video(name, (None, unit.hash))
     if in_place:
         step.there.add(unit.hash)
     step.results[unit.hash] = _done(1) if in_place else _told(
         RenameError.OWNERS if owners else RenameError.NOT_HELD)
 
 
-def _judge_refused(
-    unit: _Unit, torrent: HeldTorrent, answer: Optional[RenameOutcome], files: Iterable[FileIdentity],
-    leaving: set[str],
-) -> Optional[_Result]:
+def _judge_refused(torrent: HeldTorrent, answer: Optional[Moved], leaving: set[str]) -> Optional[_Result]:
     """Why a torrent is neither moving nor in its folder: its video is gone,
     one of its files may be another torrent's too (one that has nothing yet
     goes once that one left), another file has one of its names there, or the
@@ -736,13 +809,11 @@ def _judge_refused(
     name."""
     if torrent.videos and all(file.presence is Presence.GONE for file in torrent.videos):
         return _told(RenameError.FILE_GONE)
-    if answer is RenameOutcome.SHARED:
+    if answer is not None and answer.outcome is RenameOutcome.SHARED:
         return _failed(RenameError.SAME_FILE) if torrent.complete else _COMES
-    taken = {file.name for file in files if file.owner_hash != unit.hash}
-    in_the_way = next((file.name for file in torrent.files if file.name in taken), None)
-    if in_the_way is None:
+    if answer is None or answer.taken is None:
         return _failed(RenameError.MOVE)
-    return None if in_the_way in leaving else _conflict(in_the_way)
+    return None if answer.taken in leaving else _conflict(answer.taken)
 
 
 def _judge_named(
@@ -802,4 +873,6 @@ def _values(row: _Row, result: Optional[_Result], folder: Optional[str]) -> dict
             "downloaded": True, "renamed_file_count": result.count,
             "renamed_at": func.coalesce(Torrent.renamed_at, datetime.now(timezone.utc)),
         }
+    elif result.lost:
+        values |= TorrentRepository.NOT_THERE
     return values

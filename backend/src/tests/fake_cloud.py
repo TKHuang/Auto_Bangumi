@@ -23,6 +23,7 @@ from module.services.downloader.interface import (
     FileIdentity,
     HeldFile,
     HeldTorrent,
+    Moved,
     Presence,
     RenameOutcome,
     RetireOutcome,
@@ -140,12 +141,12 @@ class FakeCloud:
         moved = {}
         for torrent_hash in hashes:
             files = self._of(torrent_hash)
-            if {f.name for f in files if f.folder != folder_key(new_location)} & set(self.live(new_location)):
-                moved[torrent_hash] = RenameOutcome.CONFLICT
+            if taken := {f.name for f in files if f.folder != folder_key(new_location)} & set(self.live(new_location)):
+                moved[torrent_hash] = Moved(RenameOutcome.CONFLICT, min(taken))
                 continue
             for file in files:
                 file.folder = folder_key(new_location)
-            moved[torrent_hash] = RenameOutcome.OK
+            moved[torrent_hash] = Moved(RenameOutcome.OK)
         self._changed()
         return moved
 

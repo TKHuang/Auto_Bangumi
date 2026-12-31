@@ -27,6 +27,7 @@ from module.services.downloader.interface import (
     NOWHERE,
     Deleted,
     HeldTorrent,
+    Moved,
     RenameOutcome,
 )
 from module.services.downloader.qbittorrent import QBittorrentDownloader
@@ -70,7 +71,7 @@ def fake_downloader_tasks(dl):
         tasks[url.split("/")[-1].removesuffix(".torrent").lower()] = save_path
         return True
 
-    async def delete(files):
+    async def delete(files, put_in=NOWHERE):
         for torrent_hash in files:
             tasks.pop(torrent_hash, None)
         return Deleted()
@@ -78,7 +79,7 @@ def fake_downloader_tasks(dl):
     async def move(hashes, path, put_in=NOWHERE):
         found = [h for h in hashes if h in tasks]
         tasks.update(dict.fromkeys(found, path))
-        return dict.fromkeys(found, RenameOutcome.OK)
+        return dict.fromkeys(found, Moved(RenameOutcome.OK))
 
     async def held(hashes, put_in=NOWHERE):
         return {

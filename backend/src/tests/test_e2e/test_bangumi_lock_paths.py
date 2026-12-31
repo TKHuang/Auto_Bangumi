@@ -23,6 +23,7 @@ from module.services.downloader.interface import (
     NOWHERE,
     Deleted,
     HeldTorrent,
+    Moved,
     RenameOutcome,
     TorrentInfo,
 )
@@ -64,7 +65,7 @@ class FakeTasks:
             self.tasks[url_hash(url)] = save_path
             return True
 
-        async def delete(files):
+        async def delete(files, put_in=NOWHERE):
             for torrent_hash in files:
                 self.tasks.pop(torrent_hash.lower(), None)
             return Deleted()
@@ -72,7 +73,7 @@ class FakeTasks:
         async def move(hashes, path, put_in=NOWHERE):
             found = [h for h in hashes if h.lower() in self.tasks]
             self.tasks.update((h.lower(), path) for h in found)
-            return dict.fromkeys(found, RenameOutcome.OK)
+            return dict.fromkeys(found, Moved(RenameOutcome.OK))
 
         async def info(tracked=(), status_filter=None, **_kwargs):
             return [

@@ -1,0 +1,5 @@
+# The code before: the settle found every video of a collection gone and kept
+# renamed_at, so the homepage went on counting it.
+TypeOK pass
+LostIsNotCounted fail
+RedownloadShowsAtOnce pass

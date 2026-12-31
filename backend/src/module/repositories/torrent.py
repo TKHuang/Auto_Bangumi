@@ -868,13 +868,15 @@ class TorrentRepository:
     @staticmethod
     def _followed(torrent, bangumi):
         """The rows whose files the settle keeps in their show's folder under
-        their names: those of an enabled card, and those named before (the
-        episodes of a disabled card are still there to watch). Never a
-        torrent that is to be deleted."""
+        their names: those of an enabled card, and those named before
+        (``Torrent.was_named``: the episodes of a disabled card are still
+        there to watch, or may be put back). Never a torrent that is to be
+        deleted."""
         return and_(
             torrent.hash.is_not(None),
             torrent.state != TorrentState.EXCLUDED,
-            or_(and_(bangumi.active, ~bangumi.deleted), torrent.renamed_at.is_not(None)),
+            or_(and_(bangumi.active, ~bangumi.deleted),
+                torrent.renamed_at.is_not(None), torrent.renamed_file_count.is_not(None)),
             torrent.hash.not_in(owed_hashes()),
         )
 
@@ -924,7 +926,7 @@ class TorrentRepository:
 
         def rank(row: ShowTorrent) -> tuple:
             t = row.torrent
-            return (t.rename_error == RenameError.SHARED.value, t.renamed_at is None, not t.downloaded, t.id)
+            return (t.rename_error == RenameError.SHARED.value, not t.was_named, not t.downloaded, t.id)
 
         for chunk in in_chunks(hashes):
             for row in await self._of_shows(Torrent.hash.in_(chunk)):
@@ -993,6 +995,9 @@ class TorrentRepository:
     _NO_FILE = {"downloaded": False, "renamed_at": None, "renamed_file_count": None, **_TO_SETTLE}
     """What a row says that has no file: all that speaks of one, so none of it
     outlives the file."""
+    NOT_THERE = {"renamed_at": None, "renamed_file_count": 0}
+    """What a row says of a download that was there (``Torrent.was_named``)
+    and that nobody finds any more."""
 
     async def settle_again(self, torrent_ids: Collection[int]) -> None:
         """What these downloads were in the way of, or waited behind, is
@@ -1039,6 +1044,20 @@ class TorrentRepository:
             if await self._update([row_id], Torrent.state == TorrentState.DOWNLOADING, state=TorrentState.PENDING):
                 await self._arrived([row_id])
         return written
+
+    async def lost(self, torrent_id: int, error: RenameError) -> None:
+        """Inside the turn that takes this release out of its episode: its
+        file was looked for and is gone. Every row of its show that has it in
+        place tells the owner so and counts nothing to watch any more."""
+        named, card = aliased(Torrent), aliased(Bangumi)
+        show = select(card.series_id).join(named, named.bangumi_id == card.id).where(named.id == torrent_id)
+        rows = await self.session.scalars(
+            select(Torrent.id).join(Bangumi, Bangumi.id == Torrent.bangumi_id).where(
+                Torrent.hash == select(named.hash).where(named.id == torrent_id).scalar_subquery(),
+                Bangumi.series_id == show.scalar_subquery(), Torrent.state != TorrentState.EXCLUDED,
+                or_(Torrent.rename_error.is_(None), Torrent.rename_error != RenameError.SHARED.value)))
+        await self._update(rows.all(), rename_status=RenameStatus.CONFLICT, rename_conflict_target=None,
+                           rename_error=error.value, **self.NOT_THERE)
 
     async def get_downloadable(self) -> list[Torrent]:
         """Torrents to send to the downloader now.
@@ -1377,7 +1396,8 @@ class TorrentRepository:
 
     async def nothing_to_settle(self, torrent_ids: Collection[int]) -> None:
         """These torrents have no file for their episodes any more: replaced,
-        lost, let go of or put away. ``renamed_at`` stays."""
+        lost, let go of or put away. Whether they were ever named stays as it
+        is (``was_named``)."""
         await self._update(torrent_ids, rename_status=RenameStatus.DONE, rename_conflict_target=None,
                            rename_error=None)
 

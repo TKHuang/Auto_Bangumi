@@ -445,7 +445,7 @@ async def test_g7_a_recreate_the_downloader_refused_deletes_the_old_files_later(
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 1, rss_id=1)
     await db_session.commit()
-    downloader.torrents_delete.side_effect = lambda files: Deleted(held=frozenset(files))
+    downloader.torrents_delete.side_effect = lambda files, put_in: Deleted(held=frozenset(files))
 
     item = SubscribeItem(BangumiCandidate(official_title="New", season=1, rss_link=SINGLE))
     with patch.object(RSSEngine, "first_read", return_value=BackfillResult(ok=True, message="ok")):

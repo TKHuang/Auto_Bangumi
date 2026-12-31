@@ -61,9 +61,13 @@
                      no longer bring it (FETCH_GRACE), or by the turn that
                      finds it there for a row. A torrent in neither AutoBangumi's
                      category nor a folder the row names (HeldTorrent.ours) is
-                     the owner's: it stays and its row is dropped. With the
-                     disk away nothing is deleted and all stays owed, as after
-                     RemovalStops (version-swap/model-keep has it)
+                     the owner's: it stays and its row is dropped. The adapter
+                     looks at each once more right before the delete
+                     (LooksLast): one that became the owner's since the look
+                     at TickTakes stays too, and is owed until the next run
+                     looks again. With the disk away nothing is deleted and
+                     all stays owed, as after RemovalStops
+                     (version-swap/model-keep has it)
      LateLands       a delete nobody waited for (a timeout) takes effect.
                      The adapter keeps the lane until its thread ended
                      (downloader/qbittorrent.py _change); ChangeHoldsLane =
@@ -73,8 +77,9 @@
      OldDeletes / OldCommits / OldStops  the code before (DecidesFirst =
                      FALSE): the files went first, and a later write turned
                      the card off, with its rows still recorded as downloaded
-   OwnerAdds: the owner adds one of these torrents themselves, in a folder
-     and category of their own (Mine).
+   OwnerAdds, OwnerTakes: the owner adds one of these torrents themselves, or
+     makes one of AutoBangumi's their own, in a folder and category of their
+     own (Mine), at any moment.
    Disable keeping files: one commit, no lane. A row on its way stays.
    LeavesOut: a release the owner leaves out (download_removal.py leave_out)
      or whose card or feed they delete, its files kept (files=False): one
@@ -123,7 +128,9 @@ CONSTANTS
     UndoTakesLane,              \* bangumi_merge.py undo_and_commit
     UndoInScope,                \* FALSE: leave the undo out of this config
     TakesOnlyOurs,              \* a removal leaves the owner's own torrent
-    OwnerAddsInScope,           \* FALSE: the owner adds none in this config
+    LooksLast,                  \* whose it is is asked right before the delete;
+                                \* FALSE: the look before it was believed
+    OwnerAddsInScope,           \* FALSE: the owner adds and takes none here
     ChangeHoldsLane,            \* the lane is held until a change has ended
     RecordsOnlyHeld,            \* downloaded only once held_hashes shows it
     NamesFolderFirst,           \* the row names where it is sent before the add
@@ -148,15 +155,17 @@ Folder(b) == b
 Mine == 3
 
 VARIABLES owner, recorded, sent, recFolder, task, fetching, deleted, active,
-          lane, ref, refRow, refB, owed, fin, finRows, finDone, oldB,
+          lane, ref, refRow, refB, owed, fin, finRows, finDone,
+          finMine,   \* those of finRows that were the owner's at the look
+          oldB,
           filesDeleted, undone, asked, wrongDelete, ownersGone, late, named,
           gone, again, earlier
 refVars == <<ref, refRow, refB>>
-finVars == <<fin, finRows, finDone>>
+finVars == <<fin, finRows, finDone, finMine>>
 history == <<asked, wrongDelete, ownersGone, late, again, earlier>>
 rowVars == <<named, gone>>
 vars == <<owner, recorded, sent, recFolder, task, fetching, deleted, active,
-          lane, ref, refRow, refB, owed, fin, finRows, finDone, oldB,
+          lane, ref, refRow, refB, owed, fin, finRows, finDone, finMine, oldB,
           filesDeleted, undone, asked, wrongDelete, ownersGone, late, named,
           gone, again, earlier>>
 
@@ -195,7 +204,7 @@ Init ==
     /\ lane = "free"
     /\ ref = "idle" /\ refRow = 0 /\ refB = 0
     /\ owed = {}
-    /\ fin = "idle" /\ finRows = {} /\ finDone = {}
+    /\ fin = "idle" /\ finRows = {} /\ finDone = {} /\ finMine = {}
     /\ oldB = 0
     /\ filesDeleted = [b \in Bangumi |-> FALSE]
     /\ undone = FALSE
@@ -241,7 +250,7 @@ RemovedFirst(t) == SubmitRemovesFirst => t \notin owed
 
 RefreshRemovesFirst ==
     /\ ref = "ready" /\ fin = "idle" /\ ~RemovedFirst(refRow)
-    /\ fin' = "taken" /\ finRows' = {refRow}
+    /\ fin' = "taken" /\ finRows' = {refRow} /\ finMine' = {t \in {refRow} : task[t] = Mine}
     /\ UNCHANGED <<owner, recorded, sent, recFolder, task, fetching, deleted, active, lane,
                    owed, finDone, oldB, filesDeleted, undone>>
     /\ UNCHANGED refVars /\ UNCHANGED history
@@ -360,6 +369,13 @@ FetchFails(t) ==
                    owed, oldB, filesDeleted, undone>>
     /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
 
+OwnerTakes(t) ==
+    /\ OwnerAddsInScope /\ task[t] \in Bangumi
+    /\ task' = [task EXCEPT ![t] = Mine]
+    /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active, lane,
+                   owed, oldB, filesDeleted, undone>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
+
 OwnerAdds(t) ==
     /\ OwnerAddsInScope /\ task[t] = NoFolder /\ fetching[t] = NoFolder
     /\ task' = [task EXCEPT ![t] = Mine]
@@ -413,23 +429,25 @@ Redownload(t) ==
 TickTakes ==
     /\ Owing # {} /\ lane = "free" /\ fin = "idle"
     /\ lane' = "removal"
-    /\ fin' = "taken" /\ finRows' = Owing
+    /\ fin' = "taken" /\ finRows' = Owing /\ finMine' = {t \in Owing : task[t] = Mine}
     /\ UNCHANGED <<owner, recorded, sent, recFolder, task, fetching, deleted, active,
                    owed, finDone, oldB, filesDeleted, undone>>
     /\ UNCHANGED refVars /\ UNCHANGED history
 
 FinishEnds ==
-    /\ fin' = "idle" /\ finRows' = {} /\ finDone' = {}
+    /\ fin' = "idle" /\ finRows' = {} /\ finDone' = {} /\ finMine' = {}
     /\ IF lane = "refresh" THEN RefreshEnds
        ELSE lane' = "free" /\ UNCHANGED refVars
 
 \* The delete reaches some of the hashes; the downloader's word that all of
 \* them are gone, and which it held, may be lost. finDone: those it held, and
-\* those too long ago sent for a fetch to bring them now.
+\* those too long ago sent for a fetch to bring them now, but none that became
+\* the owner's since the look.
 RemovalDeletes ==
     /\ fin = "taken"
     /\ LET held == {t \in finRows : task[t] # NoFolder}
-           takes == {t \in held : TakesOnlyOurs => task[t] # Mine} IN
+           mine == IF LooksLast THEN {t \in held : task[t] = Mine} ELSE finMine
+           takes == IF TakesOnlyOurs THEN held \ mine ELSE held IN
        \E went \in SUBSET takes, answered \in BOOLEAN :
          /\ answered => went = takes
          /\ task' = [t \in Rows |-> IF t \in went THEN NoFolder ELSE task[t]]
@@ -438,8 +456,9 @@ RemovalDeletes ==
          /\ late' = IF ChangeHoldsLane THEN late ELSE late \cup (takes \ went)
          /\ IF answered
             THEN /\ fin' = "deleted"
-                 /\ finDone' = {t \in finRows : WaitsOutFetch => t \in held \/ fetching[t] = NoFolder}
-                 /\ UNCHANGED <<finRows, lane>> /\ UNCHANGED refVars
+                 /\ finDone' = {t \in finRows \ (mine \ finMine) :
+                                   WaitsOutFetch => t \in held \/ fetching[t] = NoFolder}
+                 /\ UNCHANGED <<finRows, finMine, lane>> /\ UNCHANGED refVars
             ELSE FinishEnds
     /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active,
                    owed, oldB, filesDeleted, undone, asked, again, earlier>>
@@ -458,7 +477,7 @@ RemovalDrops ==
     /\ fin = "deleted"
     /\ owed' = owed \ (IF lane = "refresh" /\ OwedUntil = "cleared" THEN finRows ELSE finDone)
     /\ earlier' = earlier \ finDone
-    /\ fin' = "idle" /\ finRows' = {} /\ finDone' = {}
+    /\ fin' = "idle" /\ finRows' = {} /\ finDone' = {} /\ finMine' = {}
     /\ IF lane = "refresh" THEN Step("cleared")
        ELSE lane' = "free" /\ UNCHANGED refVars
     /\ UNCHANGED <<owner, recorded, sent, recFolder, task, fetching, deleted, active,
@@ -530,7 +549,7 @@ Next ==
     \/ \E t \in Rows : RefreshNames(t) \/ LeavesOut(t) \/ Redownload(t)
     \/ /\ UNCHANGED rowVars
        /\ \/ \E t \in Rows : RefreshPicks(t) \/ FetchLands(t) \/ FetchFails(t) \/ Confirm(t)
-                             \/ OwnerAdds(t) \/ LateLands(t)
+                             \/ OwnerAdds(t) \/ OwnerTakes(t) \/ LateLands(t)
           \/ RefreshLocks \/ RefreshReads \/ RefreshRemovesFirst \/ RefreshStops
           \/ RefreshChecks \/ RefreshMarks \/ RefreshSubmits \/ RefreshRecords
           \/ TickTakes \/ RemovalDeletes \/ RemovalDrops \/ RemovalStops
@@ -547,7 +566,7 @@ TypeOK ==
     /\ named \subseteq Rows /\ gone \subseteq Rows /\ again \subseteq Rows
     /\ earlier \subseteq Rows
     /\ lane \in {"free", "refresh", "removal", "user"}
-    /\ owed \subseteq Rows /\ finRows \subseteq Rows /\ finDone \subseteq finRows
+    /\ owed \subseteq Rows /\ finRows \subseteq Rows /\ finDone \subseteq finRows /\ finMine \subseteq finRows
     /\ fin \in {"idle", "taken", "deleted"}
 
 (* Rules *)
