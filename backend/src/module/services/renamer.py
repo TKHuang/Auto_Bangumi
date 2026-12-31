@@ -743,14 +743,20 @@ class RenamerService:
 
 async def _whole(downloader: Any, wanted: _Wanted) -> _Wanted:
     """The folders as the downloader names them, and of the torrents that are
-    to be deleted those that may be in one of them: one on a disk that is away
-    keeps nothing back of a show that has no file there."""
+    to be deleted those that have a file in one of them. Where they are is what
+    the downloader says and the files written down, never the folders their
+    rows name: one on a disk that is away keeps nothing back of a show that has
+    no file there."""
     ours = {unit.card.folder for unit in wanted.units} | set(wanted.blocked.values())
-    whole = await downloader.whole_folders(
-        ours.union(*(row.folders for row in wanted.going), *wanted.put_in.values()))
+    whole = await downloader.whole_folders(ours.union(*wanted.put_in.values()))
+    folder_of = {
+        torrent.hash.lower(): torrent.save_path for torrent in await downloader.torrents_info([])
+    } if wanted.going else {}
 
     def here(row: Removal) -> bool:
-        folders = {whole[folder] for folder in row.folders} | {posixpath.dirname(path) for path in row.files or ()}
+        folders = {posixpath.dirname(path) for path in row.files or ()}
+        if row.info_hash in folder_of:
+            folders.add(folder_of[row.info_hash])
         return any(same_folder(one, whole[other]) for one in folders for other in ours)
 
     return replace(

@@ -170,6 +170,31 @@ async def test_one_disk_that_is_away_holds_up_no_show_of_another(rig, goes):
     assert (await rig.card(away)).save_path in {torrent.folder for torrent in rig.client.torrents.values()}
 
 
+async def test_a_removal_that_waits_for_its_disk_holds_up_no_other_episode(rig, goes):
+    """The rows of both episodes name one folder. The torrent of the second was
+    moved to another disk in qBittorrent, and is to be downloaded again."""
+    [card] = await rig.show()
+    ids = await rig.episodes(card, 1, 2)
+    await rig.tick()
+    rig.client.settle()
+    elsewhere = (await rig.torrent(ids[2])).hash
+    rig.client.torrents_set_location("/media/Show/Season 1", [elsewhere])
+    goes("/media")
+    async with rig.maker() as s:
+        await bangumi_download.redownload_torrent(s, ids[2])
+    assert await owed(rig) == [elsewhere]
+
+    third = await rig.release(card, NAME.format(ep=3), label="ep3")
+    await ticks(rig)
+    assert rig.disk() == {OFFICIAL: "ep1", f"{SEASON}/Show S01E03.mkv": "ep3"}
+    await in_use(rig, third)
+    assert await owed(rig) == [elsewhere]
+
+    rig.client.back()
+    await rig.tick()
+    assert await owed(rig) == [] and elsewhere not in rig.client.torrents
+
+
 async def test_a_card_outside_the_library_does_not_need_the_library(rig, goes):
     _, v1 = await first_version(rig)
     goes()
