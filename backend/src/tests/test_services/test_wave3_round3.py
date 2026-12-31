@@ -6,14 +6,13 @@ the queue, must still be waiting there, and once the first one is through,
 the end state is one a single change after another gives. Races use two
 AsyncSessions on one SQLite file and two asyncio tasks, like two requests."""
 import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
 from sqlalchemy import select
 
-from module.concurrency.mutation import downloader_lane, mutation, serialized
+from module.concurrency.mutation import mutation, serialized
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series

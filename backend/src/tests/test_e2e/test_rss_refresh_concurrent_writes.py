@@ -18,7 +18,6 @@ import pytest
 from sqlalchemy import event
 
 from module.database.engine import DB_PATH, AsyncSessionLocal, engine
-from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.scheduler.jobs.rename import rename_job
@@ -32,7 +31,6 @@ from module.services.downloader.interface import (
 )
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
-from tests.fake_qbittorrent import holds_what_it_takes
 from tests.shown_helpers import delete_card, disable_card
 from tests.test_e2e.conftest import (
     DRAGON_MAID_RSS_URL,

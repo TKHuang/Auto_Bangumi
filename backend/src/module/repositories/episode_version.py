@@ -309,13 +309,12 @@ class EpisodeVersionRepository:
         expected_version: int,
         official_name: Optional[str] = None,
     ) -> bool:
-        """Make ``member_id`` active. The first member placed also becomes the lineage."""
+        """Make ``member_id`` active, and start the line of the episode with
+        it when none was in use (``line_with``)."""
         slot = await self.get_slot(slot_id, fresh=True)
         if slot is None or slot.version != expected_version:
             return False
-        values: dict = {"active_member_id": member_id}
-        if slot.lineage_member_id is None:
-            values["lineage_member_id"] = member_id
+        values: dict = {"active_member_id": member_id, "lineage_member_id": self.line_with(slot, member_id)}
         if official_name is not None:
             values["official_name"] = official_name
         return await self._update_slot(slot_id, expected_version, **values)
@@ -345,14 +344,28 @@ class EpisodeVersionRepository:
                     "b_id": slot.id,
                     "b_version": slot.version,
                     "b_member": member_id,
-                    "b_lineage": slot.lineage_member_id
-                    if slot.lineage_member_id is not None
-                    else member_id,
+                    "b_lineage": self.line_with(slot, member_id),
                     "b_name": official_name,
                 }
                 for slot, member_id, official_name in places
             ],
         )
+
+    @staticmethod
+    def line_with(slot: EpisodeSlot, member_id: int) -> int:
+        """The release whose line the episode follows once ``member_id`` is in
+        use: the first one placed, and again the first one placed after the
+        episode had none. Of one that is gone nothing is followed: its next
+        version, or itself put back, would replace what took its place."""
+        in_use = slot.active_member_id is not None and slot.lineage_member_id is not None
+        return slot.lineage_member_id if in_use else member_id
+
+    async def follow_in_use(self, slot_id: int) -> None:
+        """The episode follows the line of the release in use from now on."""
+        await self.session.execute(
+            update(EpisodeSlot).where(EpisodeSlot.id == slot_id, EpisodeSlot.active_member_id.is_not(None))
+            .values(lineage_member_id=EpisodeSlot.active_member_id, version=EpisodeSlot.version + 1,
+                    updated_at=datetime.now(timezone.utc)).execution_options(synchronize_session=False))
 
     async def set_pinned(
         self, slot_id: int, member_id: Optional[int], expected_version: int
@@ -362,14 +375,12 @@ class EpisodeVersionRepository:
 
     async def set_active(self, slot_id: int, member_id: int) -> bool:
         """Make ``member_id`` active whatever the slot's version: only the
-        swap that just put its file in place writes it. The first active
-        member also becomes the lineage. False when no slot was changed."""
+        swap that just put its file in place writes it, and starts the line
+        with it when none was in use. False when no slot was changed."""
         slot = await self.get_slot(slot_id, fresh=True)
         if slot is None:
             return False
-        values: dict = {"active_member_id": member_id}
-        if slot.lineage_member_id is None:
-            values["lineage_member_id"] = member_id
+        values: dict = {"active_member_id": member_id, "lineage_member_id": self.line_with(slot, member_id)}
         return await self._update_slot(slot_id, slot.version, **values)
 
     async def clear_active(self, slot_id: int) -> None:

@@ -373,6 +373,11 @@ def _line_mismatch(
     return None
 
 
+def same_line(one: ReleaseFacts, other: ReleaseFacts) -> bool:
+    """Versions of one release: the newer one replaces the older by itself."""
+    return _line_mismatch(one, other) is None
+
+
 def _is_newer(new: ReleaseFacts, old: ReleaseFacts) -> bool:
     explicit = new.version_marked and new.release_version > old.release_version
     silent = (

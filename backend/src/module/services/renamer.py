@@ -247,6 +247,10 @@ class _Step:
     there: set[str] = field(default_factory=set)
     plans: dict[int, VersionPlan] = field(default_factory=dict)
 
+    def lost(self, unit: _Unit) -> bool:
+        result = self.results.get(unit.hash)
+        return result is not None and result.lost
+
 
 @dataclass
 class _Folder:
@@ -708,7 +712,12 @@ class RenamerService:
         if not await self._unchanged(wanted):
             await self.session.commit()
             return
-        for unit in wanted.units:
+        # What waited for the owner because of a release that is gone is decided
+        # again by the next step: what this one found of it says nothing now.
+        over: set[int] = set()
+        for unit in sorted(wanted.units, key=lambda unit: not step.lost(unit)):
+            if unit.release in over:
+                continue
             result = step.results.get(unit.hash)
             for row in unit.rows:
                 values = _values(row, result, unit.card.folder if unit.hash in step.there else None)
@@ -718,7 +727,7 @@ class RenamerService:
                 continue
             if result.lost:
                 for member in await self.slots.members_of_torrent(unit.release):
-                    await lose_release(self.session, member.id)
+                    over |= await lose_release(self.session, member.id)
             plan = step.plans.get(unit.release)
             if plan is None:
                 continue
@@ -879,6 +888,6 @@ def _values(row: _Row, result: Optional[_Result], folder: Optional[str]) -> dict
             "downloaded": True, "renamed_file_count": result.count,
             "renamed_at": func.coalesce(Torrent.renamed_at, datetime.now(timezone.utc)),
         }
-    elif result.lost:
+    elif result.lost and row.named_before:
         values |= TorrentRepository.NOT_THERE
     return values

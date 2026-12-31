@@ -42,7 +42,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any, Optional, Union
 
 from sqlalchemy import ColumnElement, and_, exists, or_, select
@@ -53,7 +53,6 @@ from module.domain.episode_versions import episode_slot_key
 from module.domain.file_classify import AttemptFile, counted, named_episodes
 from module.domain.ledger_states import (
     AttemptState,
-    FileKind,
     MemberDisposition,
     OpState,
     Placement,

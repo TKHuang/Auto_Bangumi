@@ -8,9 +8,10 @@ rename job."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -245,6 +246,19 @@ def fails(desk, monkeypatch):
             raise error
         monkeypatch.setattr(desk.client, method, call)
     return fail
+
+
+@pytest.fixture
+def starts_again(monkeypatch):
+    """AutoBangumi starts: the adapter knows what it knows as a new process."""
+    def start() -> None:
+        spec = importlib.util.spec_from_file_location(f"{qbittorrent.__name__}_started", qbittorrent.__file__)
+        new = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, new)
+        spec.loader.exec_module(new)
+        for name in ("_last_rename", "_last_delete", "_known"):
+            monkeypatch.setattr(qbittorrent, name, getattr(new, name))
+    return start
 
 
 @pytest.fixture
@@ -501,6 +515,30 @@ class TestWhatAnotherCardHas:
         assert len(desk.files(f"{LIBRARY}/Other/Season 1")) == 1 and desk.files() == []
 
 
+    async def test_what_the_owner_takes_over_during_the_delete_keeps_a_file_it_shares(self, desk, monkeypatch):
+        """Two torrents of the card name one file, and only one of them has
+        it. The owner makes that one their own right before the delete: it
+        stayed, and its file went with the other one."""
+        card = await desk.show()
+        empty, whole = desk.row(card, 1), desk.row(card, 2)
+        whole.hash = desk.client.serve(whole.url, [(empty.name, b"theirs")])
+        for row in (empty, whole):
+            row.downloaded = True
+            await desk.add(row)
+        desk.client.hold(whole.url, "/elsewhere")
+        desk.client.hold(empty.url, "/elsewhere", progress=0)
+        delete = desk.qb.torrents_delete
+
+        async def taken_over(*args):
+            desk.client.torrents_set_category("Mine", whole.hash)
+            return await delete(*args)
+
+        monkeypatch.setattr(desk.qb, "torrents_delete", taken_over)
+        assert (await desk.act("delete_rule", card)).status
+        await desk.tick()
+        assert list(desk.client.torrents) == [whole.hash] and desk.files("/elsewhere") == [empty.name]
+
+
 class TestDisabledThenEnabled:
     """P4: the episodes counted as done and never came back."""
 
@@ -608,6 +646,25 @@ class TestDownloadAgain:
         row, member = await desk.one(Torrent), await desk.one(SlotMember)
         assert row.rename_status is RenameStatus.DONE and row.renamed_at
         assert MemberFileState(member.file_state) is MemberFileState.READY
+
+
+    @pytest.mark.parametrize("version", ["4.6.7", "5.1.4"])
+    async def test_a_delete_from_before_a_restart_never_takes_the_new_download(
+        self, desk, fails, starts_again, version
+    ):
+        """qBittorrent deletes the files a moment after it answers, and before
+        5.0 it cannot show that they are still there."""
+        desk.client.version = version
+        card = await desk.show()
+        row = desk.row(card, 1)
+        await desk.add(row)
+        await desk.refresh()
+        fails("torrents_delete", Died(), landed=True)
+        with pytest.raises(Died):
+            await desk.download_again(row.id)
+        starts_again()
+        await desk.refresh()
+        assert desk.files() == [row.name] and row.hash in desk.client.torrents
 
 
 class TestRecreate:

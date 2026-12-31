@@ -16,7 +16,6 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import text
 
-from module.conf import settings
 from module.domain.ledger_states import (
     FileKind,
     MemberDisposition,

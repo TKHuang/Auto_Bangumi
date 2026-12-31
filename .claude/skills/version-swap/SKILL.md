@@ -33,6 +33,7 @@ A switch nobody asked for is only a plan until the id of the old file is written
 - Which question stops which switch (`SlotView.auto_paused`, a hold on the release itself): here one question stops every automatic one. That an edit which makes two episodes one keeps a switch the owner asked for: `test_slot_decisions.py`.
 - A setting turned off before a planned switch began: `test_slot_decisions.py`.
 - A file in use that is gone from the disk before the swap retires it, or before another release is decided about, which then takes the episode without a swap: `test_lost_on_disk.py`. That the look at the new file is the adapter's last call before the delete is tested there too; here the two are one step, and nothing can close the moment between them.
+- Which release's line an episode follows, which is what plans an automatic switch: `test_lost_on_disk.py`. Here B is planned or not.
 - A delete of the owner's own, and how long the adapter waits for one to land: `test_lost_on_disk.py`, `test_qbittorrent_contract.py`.
 - Covered by `test_version_swap.py` instead: a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

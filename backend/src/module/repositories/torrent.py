@@ -278,7 +278,7 @@ class TorrentRepository:
         torrent: how far it is, then whether it is the row the settle goes by
         (``settlers``), which alone is told where the torrent is by now."""
         return (cls.progress(torrent), torrent.rename_error != RenameError.SHARED.value,
-                torrent.renamed_at is not None)
+                torrent.was_named)
 
     @classmethod
     def take_over(cls, kept: Torrent, gone: Torrent, *, download: bool = True) -> dict[str, tuple]:
@@ -333,9 +333,7 @@ class TorrentRepository:
         away is no download to give. What a row that gives it up said of its
         file is over."""
         owners = await self._owners_elsewhere([t.hash for t in torrents], owner_ids)
-        gone: set[int] = set()
-        for chunk in in_chunks([t.id for t in torrents]):
-            gone.update(await self.session.scalars(select(Torrent.id).where(Torrent.id.in_(chunk), self._file_went())))
+        gone = await self.put_away_among([t.id for t in torrents])
         for torrent in torrents:
             for owner in owners if torrent.id not in gone else ():
                 if owner.hash == torrent.hash and self._knows(torrent) > self._knows(owner):
@@ -343,12 +341,25 @@ class TorrentRepository:
         await self.session.flush()
         await self._update([t.id for t in torrents], renamed_at=None, renamed_file_count=None)
 
-    async def row_of_a_card(self, info_hash: str, *, there: bool) -> Optional[int]:
-        """The row of a card that has this torrent: on its way for it, or
-        ``there`` (the downloader holds it)."""
-        rows = [t for t in await self._owners_elsewhere([info_hash], set())
-                if self.progress(t) == 1 or there and self.progress(t)]
-        return max(rows, key=self._knows).id if rows else None
+    async def put_away_among(self, torrent_ids: Collection[int]) -> set[int]:
+        """Of these rows those whose torrent went although they say that it is
+        downloaded (``_file_went``)."""
+        gone: set[int] = set()
+        for chunk in in_chunks(torrent_ids):
+            gone.update(await self.session.scalars(select(Torrent.id).where(Torrent.id.in_(chunk), self._file_went())))
+        return gone
+
+    async def _rows_of_cards(self, torrent_ids: Collection[int]) -> dict[int, int]:
+        """The downloader holds the torrents of these rows. By each of them
+        that a collect of a show not saved (no bangumi) made, the row of a
+        card that has the torrent, or waits for it to come."""
+        found: dict[int, int] = {}
+        for row in await self.shown_among(torrent_ids):
+            if row.bangumi_id is None and row.hash:
+                cards = [t for t in await self._owners_elsewhere([row.hash], set()) if self.progress(t)]
+                if cards:
+                    found[row.id] = max(cards, key=self._knows).id
+        return found
 
     async def take_collected(self, torrent_ids: Collection[int]) -> set[int]:
         """Inside a turn in the downloader lane: the cards of these rows have
@@ -1056,8 +1067,15 @@ class TorrentRepository:
                 Torrent.hash == select(named.hash).where(named.id == torrent_id).scalar_subquery(),
                 Bangumi.series_id == show.scalar_subquery(), Torrent.state != TorrentState.EXCLUDED,
                 or_(Torrent.rename_error.is_(None), Torrent.rename_error != RenameError.SHARED.value)))
-        await self._update(rows.all(), rename_status=RenameStatus.CONFLICT, rename_conflict_target=None,
-                           rename_error=error.value, **self.NOT_THERE)
+        lost = rows.all()
+        await self._update(lost, rename_status=RenameStatus.CONFLICT, rename_conflict_target=None,
+                           rename_error=error.value)
+        await self.nothing_there(lost)
+
+    async def nothing_there(self, torrent_ids: Collection[int]) -> None:
+        """Of these downloads those that were there are not any more
+        (``NOT_THERE``). One that never was says nothing of it."""
+        await self._update(torrent_ids, Torrent.renamed_at.is_not(None), **self.NOT_THERE)
 
     async def get_downloadable(self) -> list[Torrent]:
         """Torrents to send to the downloader now.
@@ -1108,20 +1126,27 @@ class TorrentRepository:
                           moving_to=None)
         await DownloaderAddRepository(self.session).asked(await self._hashes_of(torrent_ids))
 
-    async def mark_held(self, torrent_ids: Collection[int], save_path: Optional[str] = None) -> None:
+    async def mark_held(self, torrent_ids: Collection[int], save_path: Optional[str] = None) -> dict[int, int]:
         """Inside a turn in the downloader lane: the downloader holds these
         torrents, so they are downloaded and nothing of them is owed or
-        collected without their card any more. A row that names no folder yet
-        names the one the torrent is in, as a row that has it already says,
-        else ``save_path``."""
+        collected without their card any more: a torrent that is there has no
+        row without a card once one has it or waits for it to come. By each
+        row that went for that, the card's. Until it is there each keeps its
+        own, for the link of either may be the one that works. A row that
+        names no folder yet names the one the torrent is in, as a row that has
+        it already says, else ``save_path``."""
+        a_cards = await self._rows_of_cards(torrent_ids)
+        own = [i for i in torrent_ids if i not in a_cards]
+        torrent_ids = [*own, *a_cards.values()]
         await self.take_collected(torrent_ids)
         await self._begin(torrent_ids, downloaded=True, state=TorrentState.PENDING)
-        for row in await self.shown_among(torrent_ids) if save_path is not None else ():
+        for row in await self.shown_among(own) if save_path is not None else ():
             if row.pikpak_cloud_path is None:
                 known = await self._told_where(row)
                 row.pikpak_cloud_path, row.moving_to = known or (save_path, None)
         await self.session.flush()
         await self._arrived(torrent_ids)
+        return a_cards
 
     async def _told_where(self, torrent: Torrent) -> Optional[tuple[str, Optional[str]]]:
         """The folder another row of this torrent that has it names, and the

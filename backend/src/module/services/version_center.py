@@ -60,6 +60,7 @@ from module.domain.episode_versions import (
     desired_member,
     group_label,
     hold_kind,
+    same_line,
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
@@ -915,9 +916,7 @@ async def _official_name_for(session, torrent: Optional[Torrent], episode_key: s
     return official_stem(with_slot_key(ep, episode_key), bangumi.title, settings.bangumi_manage.rename_method)
 
 
-async def _pin_active_if_same_line(repo: EpisodeVersionRepository, slot_id: int, reason: HoldReason) -> None:
-    if hold_kind(reason) is not HoldKind.SAME_LINE:
-        return
+async def _pin_in_use(repo: EpisodeVersionRepository, slot_id: int) -> None:
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is not None and slot.pinned_member_id is None and slot.active_member_id is not None:
         await repo.set_pinned(slot.id, slot.active_member_id, slot.version)
@@ -1043,7 +1042,8 @@ async def _put_away(
         return refused
     owed = await remove_put_away(session, torrent)
     await repo.clear_hold(target.id, (await repo.get_member(target.id, fresh=True)).version)
-    await _pin_active_if_same_line(repo, slot_id, answered.reason)
+    if hold_kind(answered.reason) is HoldKind.SAME_LINE:
+        await _pin_in_use(repo, slot_id)
     return torrent.name, owed
 
 
@@ -1112,7 +1112,14 @@ async def _keep_both(session, slot, target, group, reason, episode_key) -> Respo
     repo = EpisodeVersionRepository(session)
     await repo.clear_hold(target.id, target.version)
     await TorrentRepository(session).stand_by([target.torrent_id])
-    await _pin_active_if_same_line(repo, slot.id, reason)
+    # The one in use stays, whatever line the episode followed: the kept one
+    # may be the next version of a release that is gone, or of the one in use.
+    in_use = await repo.get_member(slot.active_member_id) if slot.active_member_id is not None else None
+    if in_use is not None and (
+            hold_kind(reason) is HoldKind.SAME_LINE or same_line(release_facts(target), release_facts(in_use))):
+        await _pin_in_use(repo, slot.id)
+    else:
+        await repo.follow_in_use(slot.id)
     await session.commit()
     return _reply(200, data={"action": "keep_both", "member_id": target.id},
                   en="Kept both", zh="兩份都保留")
@@ -1170,6 +1177,9 @@ async def let_go(session: AsyncSession, torrent_id: int) -> ResponseModel:
         return _in_flight()
     for member in members:
         await lose_release(session, member.id)
+    if torrent.rename_error != RenameError.FILE_GONE:
+        # Of a collection some of whose videos are gone the others are there.
+        await torrents.nothing_there([torrent_id])
     await torrents.nothing_to_settle([torrent_id])
     await session.commit()
     _wake()

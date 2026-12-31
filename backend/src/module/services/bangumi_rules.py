@@ -22,7 +22,6 @@ from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.download_removal import (
     NOTHING,
-    Left,
     Owed,
     finish_removal,
     held_answer,

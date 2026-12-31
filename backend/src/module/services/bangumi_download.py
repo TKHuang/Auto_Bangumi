@@ -10,7 +10,7 @@ from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
 from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
+from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository

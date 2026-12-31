@@ -4,7 +4,6 @@ from sqlalchemy import select, text
 from module.domain.models import Torrent, TorrentState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
-from module.domain.value_objects import TrackedTorrent
 from module.repositories.torrent import TorrentRepository
 from tests.feed_rows import save_feeds
 

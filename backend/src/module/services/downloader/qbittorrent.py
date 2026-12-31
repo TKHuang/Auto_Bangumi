@@ -155,11 +155,11 @@ only now. It did once it answered a call that was sent after it (``_ask``)."""
 _last_rename = time.monotonic()
 """When a rename last got its answer; an AutoBangumi that was killed may have
 sent one just before this one started."""
-_last_delete = float("-inf")
+_last_delete = time.monotonic()
 """When files were last sent to be deleted, by whomever, and were not seen
-going since."""
-_known: frozenset[str] | None = None
-"""The torrents at the last look at all of them; None before the first."""
+going since. As for a rename, that may have been right before the start."""
+_known: frozenset[str] = frozenset()
+"""The torrents at the last look at all of them."""
 
 
 async def _settled(landed: Callable[[], Awaitable[bool]]) -> bool:
@@ -550,6 +550,9 @@ class QBittorrentDownloader:
                    if torrent.get("state") == "moving" or not await self._ours(torrent, put_in)
                    or not {f"{_folder(torrent)}/{file.name}" for file in lists[h] or ()} <= set(files[h])}
         going_too = [h for h in files if h not in changed]
+        # What stays keeps its files, also those one that goes names too.
+        shared |= {path for h in going_too for path in files[h]} & {
+            f"{_folder(torrents[h])}/{file.name}" for h in changed for file in lists[h] or ()}
         whole = [h for h in going_too if shared.isdisjoint(files[h])]
         bare = [h for h in going_too if h not in whole]
         if sure is not None and going_too:
@@ -574,8 +577,7 @@ class QBittorrentDownloader:
             # Not all of it is seen going, and what takes such a name before
             # the delete lands would go with it.
             await _deletes_landed()
-        if _known is not None:
-            _known -= set(going_too)
+        _known -= set(going_too)
         held_still = changed if went else changed | await self.held_hashes(going_too)
         there = await self._surely_on_disk(going | kept)
         return Deleted(frozenset(held_still), frozenset(shared), frozenset(kept if there is None else there))
@@ -611,7 +613,7 @@ class QBittorrentDownloader:
         global _known, _last_delete
         torrents: list[Any] = list(await _ask(self._client.torrents_info))
         now = frozenset(map(_hash, torrents))
-        if _known is None or _known - now:
+        if _known - now:
             _last_delete = max(_last_delete, time.monotonic())
         _known = now
         return torrents

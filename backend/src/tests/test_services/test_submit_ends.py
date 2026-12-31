@@ -660,6 +660,18 @@ class TestAnotherMindWhileItIsSent:
         await desk.tick()
         await desk.agree()
 
+    async def test_what_was_perhaps_never_sent_is_not_called_sent(self, desk, site, api, fails):
+        """The turn before the add writes it, and AutoBangumi ended there."""
+        card_id, _ = await self._waiting(desk)
+        fails("torrents_add", Died())
+        with pytest.raises(Died):
+            await refresh_all()
+        assert adds(desk) == []
+
+        answer = await desk.act("delete_rule", card_id)
+        assert "may still arrive" in answer.msg_en and "可能" in answer.msg_zh
+        assert "was sent" not in answer.msg_en and "已送往" not in answer.msg_zh
+
     async def test_the_one_add_that_arrived_leaves_nothing_to_wait_for(self, desk, site, api):
         card_id, _ = await self._waiting(desk)
         await refresh_all()
@@ -1132,12 +1144,10 @@ class TestACardTakesOverWhatWasCollectedWithoutIt:
         assert "already in download client" in said["msg_en"], said
         await self._gone_with_the_card(desk)
 
-    @pytest.mark.parametrize("fetched", ["it is there", "it is on its way"])
     @pytest.mark.parametrize("named", [True, False], ids=["a link that names it", "a plain link"])
-    async def test_what_a_card_has_stays_its_one_row(self, desk, site, api, named, fetched):
+    async def test_what_a_card_has_stays_its_one_row(self, desk, site, api, named):
         """A collect of a show not saved, of a release the card has already."""
         wanted = release(desk, 1)
-        served = None if fetched == "it is there" else desk.client.served.pop(wanted.url)
         await collect(desk, api, wanted, saved=True)
         if not named:
             url = "https://nyaa.invalid/download/1.torrent"
@@ -1147,15 +1157,71 @@ class TestACardTakesOverWhatWasCollectedWithoutIt:
         said = (await collect(desk, api, wanted, saved=False)).json()
 
         row = await desk.one(Torrent)
-        assert (row.bangumi_id, row.downloaded) == ((await desk.one(Bangumi)).id, served is None)
+        assert (row.bangumi_id, row.downloaded) == ((await desk.one(Bangumi)).id, True)
         assert len(adds(desk)) == 1
         assert "on a saved card already" in said["msg_en"] and "已保存的番剧卡片" in said["msg_zh"], said
-        assert ("already in download client" in said["msg_en"]) == (served is None)
-        if served is not None:
-            desk.client.served[(await desk.one(Torrent)).url] = served
+        assert "already in download client" in said["msg_en"]
         await later(desk)
         await desk.agree()
         await self._gone_with_the_card(desk)
+
+    async def _asked_for_by_a_card(self, desk, api, *, link: str | None = None) -> SimpleNamespace:
+        """A card sent a release whose link gives nothing. The same one with a
+        link that does (``link``, else the card's own from now on)."""
+        wanted = release(desk, 1)
+        served = desk.client.served.pop(wanted.url)
+        await collect(desk, api, wanted, saved=True)
+        assert desk.client.torrents == {}
+        wanted.url = link or wanted.url
+        desk.client.served[wanted.url] = served
+        return wanted
+
+    @pytest.mark.parametrize("enabled", [True, False], ids=["the card is on", "the card is off"])
+    async def test_what_a_card_only_waits_for_is_collected_by_its_own_link(self, desk, site, api, enabled):
+        """The card's row stood for it: the link that works was dropped, and
+        the one that gives nothing sent again for ever, or, of a card that is
+        off, never."""
+        wanted = await self._asked_for_by_a_card(desk, api, link="https://example.test/works.torrent")
+        if not enabled:
+            assert (await desk.act("disable_rule", (await desk.one(Bangumi)).id, False)).status
+        said = (await collect(desk, api, wanted, saved=False)).json()
+
+        assert set(desk.client.torrents) == {wanted.hash}
+        row = await desk.one(Torrent)
+        assert (row.bangumi_id, row.downloaded) == ((await desk.one(Bangumi)).id, True)
+        assert "on a saved card already" in said["msg_en"], said
+        await later(desk)
+        await desk.agree()
+        await self._gone_with_the_card(desk)
+
+    async def test_the_collect_goes_on_when_its_link_gives_nothing_at_first(self, desk, site, api):
+        wanted = await self._asked_for_by_a_card(desk, api, link="https://example.test/late.torrent")
+        served = desk.client.served.pop(wanted.url)
+        assert (await desk.act("disable_rule", (await desk.one(Bangumi)).id, False)).status
+        said = (await collect(desk, api, wanted, saved=False)).json()
+        assert "has not confirmed 1 torrents yet" in said["msg_en"], said
+        assert "on a saved card already" not in said["msg_en"], said
+
+        desk.client.served[wanted.url] = served
+        await later(desk)
+        await later(desk)
+        assert set(desk.client.torrents) == {wanted.hash}
+
+    @pytest.mark.parametrize("act, args", [("delete_rule", (True,)), ("disable_rule", (True,))],
+                             ids=["deleted", "disabled with files"])
+    async def test_a_card_that_never_had_it_leaves_it_to_the_collect(self, desk, site, api, act, args):
+        """Both are on their way when the card goes: what it gives up is the
+        collect's alone."""
+        wanted = await self._asked_for_by_a_card(desk, api, link="https://example.test/late.torrent")
+        served = desk.client.served.pop(wanted.url)
+        await collect(desk, api, wanted, saved=False)
+        assert (await desk.act(act, (await desk.one(Bangumi)).id, *args)).status
+
+        desk.client.served[wanted.url] = served
+        await later(desk)
+        await later(desk)
+        assert set(desk.client.torrents) == {wanted.hash}
+        assert [t.bangumi_id for t in await desk.rows(Torrent, Torrent.downloaded.is_(True))] == [None]
 
     async def test_a_release_the_card_put_away_is_collected(self, desk, site, api):
         """The card's row says that nothing sends it again, not that it is there."""
@@ -1172,6 +1238,11 @@ class TestACardTakesOverWhatWasCollectedWithoutIt:
         await collect(desk, api, wanted, saved=False)
         assert set(desk.client.torrents) == {wanted.hash}
         assert {t.bangumi_id is None for t in await desk.rows(Torrent)} == {True, False}
+
+        # It is none of the card's, which goes without it.
+        assert (await desk.act("delete_rule", (await desk.one(Bangumi)).id)).status
+        await later(desk)
+        assert set(desk.client.torrents) == {wanted.hash} and len(desk.files()) == 1
 
     async def test_but_not_while_the_card_never_had_it(self, desk, site, api):
         """The card is off, so only the collect downloaded the release."""

@@ -25,7 +25,6 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.torrent import RenameStatus, Torrent
-from module.scheduler.jobs import rename
 from module.services import bangumi_rules, download_removal, version_center
 from module.services.downloader import qbittorrent
 from tests.test_services import test_downloader_removal as _desk

@@ -28,7 +28,6 @@ from module.services import subscription
 from module.services.download_removal import Came, finish_downloader_removals
 from module.services.downloader.interface import Deleted
 from module.services.mikan_errors import ServiceError
-from module.services.pending_resolve import resolve_with_mikan_url
 from tests.fake_qbittorrent import deleted_by, holds
 from tests.pending_helpers import resolve_as_seen
 from tests.shown_helpers import unsub_shown

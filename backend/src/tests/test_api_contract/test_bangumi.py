@@ -15,10 +15,8 @@ from module.domain.card_completion import EpisodeFacts, after_scan
 from module.domain.models.bangumi import Bangumi as OrmBangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import ResponseModel
 from module.repositories.torrent import CardEpisodes
 from module.services import card_status
-from module.services.download_removal import NOTHING
 from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
 from tests.fake_qbittorrent import deleted_by, holds

@@ -229,18 +229,22 @@ async def seat_show(session: AsyncSession, series: Series, method: str, *, by_of
 
 async def lose_release(
     session: AsyncSession, member_id: int, state: MemberFileState = MemberFileState.MISSING
-) -> None:
+) -> set[int]:
     """Inside a turn: the file of this release was looked for and is gone.
-    The episode goes on without it. No commit."""
-    await questions_over(session, [member_id])
+    The episode goes on without it. Returns ``questions_over``. No commit."""
+    over = await questions_over(session, [member_id])
     await EpisodeVersionRepository(session).lose_file(member_id, state)
+    return over
 
 
-async def questions_over(session: AsyncSession, member_ids: Collection[int]) -> None:
+async def questions_over(session: AsyncSession, member_ids: Collection[int]) -> set[int]:
     """Inside the turn in which these releases lose their files, before that
     is written: what waited for the owner's answer because of them is decided
-    again (``EpisodeVersionRepository.end_questions``). No commit."""
-    await TorrentRepository(session).stand_by(await EpisodeVersionRepository(session).end_questions(member_ids))
+    again (``EpisodeVersionRepository.end_questions``). The torrents that is
+    decided about. No commit."""
+    over = await EpisodeVersionRepository(session).end_questions(member_ids)
+    await TorrentRepository(session).stand_by(over)
+    return over
 
 
 def _held_parse(slot: EpisodeSlot, members: Collection[SlotMember]) -> list[ReleaseFacts]:

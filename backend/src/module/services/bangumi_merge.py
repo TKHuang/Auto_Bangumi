@@ -400,7 +400,7 @@ class BangumiMergeService:
             await self._slots.leave_slots([row.id])
             await self._torrent_repo.queue_again([row.id])
         elif self._torrent_repo.progress(row):
-            if "renamed_at" in kept["changed"]:
+            if any(column in kept["changed"] for column in _NAMING):
                 await self._slots.leave_slots([row.id])
                 await self._torrent_repo.settle_again([row.id])
                 for column in _NAMING:

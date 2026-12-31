@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import serialized
-from module.concurrency.seen import NETWORK_TIMEOUT, Seen, look, still
+from module.concurrency.seen import NETWORK_TIMEOUT, look, still
 from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi, ReadOwed
 from module.domain.models.torrent import Torrent

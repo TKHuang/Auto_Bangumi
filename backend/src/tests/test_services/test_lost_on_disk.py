@@ -837,6 +837,80 @@ async def test_the_next_release_takes_the_episode_whatever_call_was_cut_off(rig,
     assert await not_renamed(rig) == {v1: ("conflict", "file_gone")}
 
 
+# Which releases follow the one that took the place
+
+
+async def another_took_it(rig) -> tuple[int, int, int]:
+    """v1 is gone, and the release of another group has the episode."""
+    card, v1 = await first_version(rig)
+    await rig.lose(v1)
+    other = await rig.release(card, OTHER, minutes=60, subgroup=2, label="other")
+    await ticks(rig)
+    await is_in_use(rig, other)
+    return card, v1, other
+
+
+async def keep_both(rig, torrent: int) -> None:
+    member = await rig.member(torrent)
+    async with rig.maker() as s:
+        answer = await version_center.resolve_conflict(s, member.slot_id, "keep_both", member.id)
+    assert (answer.status_code, answer.msg_en) == (200, "Kept both")
+
+
+async def test_the_next_version_of_the_one_that_took_the_place_replaces_it(rig):
+    """The episode went on following the group whose release is gone."""
+    card, _, _ = await another_took_it(rig)
+    newer = await rig.release(card, OTHER.replace("06", "06v2"), minutes=90, subgroup=2, label="other v2")
+    await ticks(rig)
+    assert rig.disk() == {OFFICIAL: "other v2"}
+    await is_in_use(rig, newer)
+
+
+async def test_a_lost_version_put_back_never_replaces_the_one_that_took_its_place(rig):
+    """The page says to put it back and press "Retry rename": that deleted
+    the release in use."""
+    _, v1, other = await another_took_it(rig)
+    info_hash = (await rig.torrent(v1)).hash
+    [name] = rig.client.torrents[info_hash].names
+    rig.client.disk[f"{LIBRARY}/{SEASON}/{name}"] = info_hash
+    await press_retry(rig, v1)
+    await ticks(rig, 4)
+
+    assert set(rig.disk().values()) == {"v1", "other"} and await rig.swaps() == []
+    await is_in_use(rig, other)
+
+
+@pytest.mark.parametrize("how, name, group", [
+    ("the first was lost", V2, 1),
+    ("the owner switched to it, then followed the latest again", V2, 1),
+    ("the owner switched to it, then followed the latest again", OTHER.replace("06", "06v2"), 2),
+], ids=["the first was lost", "switched by hand", "switched by hand, and its own next version"])
+async def test_keep_both_never_replaces_the_one_in_use(rig, how, name, group):
+    if how == "the first was lost":
+        card, _, other = await another_took_it(rig)
+    else:
+        card, _ = await first_version(rig)
+        other = await rig.release(card, OTHER, minutes=60, subgroup=2, label="other")
+        await ticks(rig)
+        await switch_to(rig, other)
+        await ticks(rig)
+        async with rig.maker() as s:
+            slot = await rig.slot(other)
+            assert (await version_center.follow_latest(s, slot.id, slot.version)).status
+        await ticks(rig)
+        await is_in_use(rig, other)
+    before = len(await rig.swaps())
+    v2 = await rig.release(card, name, minutes=90, subgroup=group, label="v2")
+    await ticks(rig)
+    assert (await rig.member(v2)).hold_reason == "other_group"
+
+    await keep_both(rig, v2)
+    await ticks(rig, 4)
+
+    assert set(rig.disk().values()) == {"other", "v2"} and len(await rig.swaps()) == before
+    await is_in_use(rig, other)
+
+
 # A question about a version that is gone
 
 
@@ -922,6 +996,24 @@ async def test_a_question_about_a_misread_name_ends_only_with_one_it_was_about(r
         await is_in_use(rig, asked[0])
 
 
+@pytest.mark.parametrize("lost", ["the first", "the second"])
+async def test_the_one_left_of_a_question_is_decided_again_when_the_show_is_edited_too(rig, lost):
+    """One step found the one gone and wrote what it had found of the other
+    before: a name taken by nobody, on no page that could end it."""
+    card, v1 = await first_version(rig)
+    asked = [await rig.release(card, name, minutes=60, label=label) for name, label in ((V2, "v2"), (V3, "v3"))]
+    await rig.tick()
+    assert [(await rig.member(torrent)).hold_reason for torrent in asked] == [HoldReason.MULTI_CANDIDATES] * 2
+    gone, left = asked if lost == "the first" else asked[::-1]
+    await rig.lose(gone)
+
+    assert (await rig.edit(card, official_title="New Show")).status_code == 200
+    await ticks(rig, 4)
+
+    assert await rig.status(left) == DONE and await not_renamed(rig) == {gone: LOST[::2]}
+    assert rig.disk() == {"New Show/Season 1/New Show S01E06.mkv": rig.names[(await rig.torrent(left)).hash]}
+
+
 # What the homepage counts
 
 
@@ -947,6 +1039,28 @@ async def test_a_collection_none_of_whose_videos_is_left_is_not_complete(rig):
     await press_retry(rig, pack)
     await ticks(rig)
     assert await rig.status(pack) == DONE and await counted(rig) == (1, 1)
+
+
+@pytest.mark.parametrize("left", [[], [1, 3]], ids=["nothing is left", "two of three are left"])
+async def test_a_collection_the_owner_lets_go_of_counts_only_what_is_there(rig, left):
+    """Removed in qBittorrent with its files, it went on counting as complete
+    after "Let it go"."""
+    [card] = await rig.show()
+    pack = await pack_of_three(rig, card)
+    await rig.tick()
+    if left:
+        await rig.lose(pack, "02.mkv")
+    else:
+        rig.client.torrents_delete(True, [(await rig.torrent(pack)).hash])
+        rig.client.settle()
+    await look_again(rig, card)
+    await ticks(rig)
+    assert await not_renamed(rig) == {pack: ("conflict", "file_gone" if left else "not_held")}
+
+    async with rig.maker() as s:
+        assert (await version_center.let_go(s, pack)).status_code == 200
+    await ticks(rig)
+    assert await not_renamed(rig) == {} and await counted(rig) == ((1, 1) if left else (0, 1))
 
 
 async def test_one_put_back_after_its_card_was_disabled_is_found_again(rig):

@@ -9,6 +9,7 @@ from sqlalchemy import update
 
 from module.concurrency.mutation import checked_entry
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import MemberFileState, SlotMember
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
@@ -132,6 +133,19 @@ class TestQBittorrent:
         async with desk.sessions() as session:
             await unsubscribe(session, card)
         assert set(desk.client.torrents) == {second.hash}
+
+    async def test_one_put_away_is_not_counted(self, desk):  # noqa: F811
+        """Its file went when another release was kept over it."""
+        card = await desk.show(1, 2, feed=True)
+        _, second = await desk.rows(Torrent)
+        desk.client.torrents_delete(delete_files=True, torrent_hashes=[second.hash])
+        async with desk.sessions() as session:
+            await session.execute(update(SlotMember).where(SlotMember.torrent_id == second.id)
+                                  .values(file_state=MemberFileState.TRASHED))
+            await session.commit()
+
+        async with desk.sessions() as session:
+            assert await said(session, card) == 1
 
     async def test_a_torrent_of_the_feed_with_no_card_goes_and_is_counted(self, desk):  # noqa: F811
         card = await desk.show(1, feed=True)

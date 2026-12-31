@@ -10,7 +10,6 @@ from datetime import datetime
 import pytest
 from sqlalchemy import update
 
-from module.conf import settings
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     MemberFileState,

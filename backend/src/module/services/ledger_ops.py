@@ -120,7 +120,6 @@ from module.domain.ledger_states import (
     CloudOrigin,
     FileKind,
     MemberDisposition,
-    OpKind,
     OpState,
     OpTrigger,
     Placement,
@@ -139,8 +138,6 @@ from module.domain.stop_record import (
     detail_says_subtitle_failed,
 )
 from module.repositories.bangumi import BangumiRepository
-from module.repositories.batching import in_chunks
-from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository, ledger_file
 from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import InventoryNote

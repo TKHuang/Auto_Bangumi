@@ -96,6 +96,18 @@ async def untouched(rig, torrent: int, name=f"{NAME.format(ep=1)}.mkv", folder=M
 # A torrent of the owner's own
 
 
+async def test_the_owners_own_torrent_is_never_the_file_that_has_the_name(rig):
+    """It was never AutoBangumi's, so a file of no torrent under the name of
+    the episode does not make it a download that is in place."""
+    [card] = await rig.show()
+    mine = await the_owners(rig, card)
+    await ticks(rig)
+    rig.put(f"{LIBRARY}/{SEASON}", "Show S01E01.mkv")
+    await press_retry(rig, mine)
+    await ticks(rig)
+    assert await rig.status(mine) == OWNERS and await episodes_done(rig, card) == 0
+
+
 @pytest.mark.parametrize("category", ["Personal", ""], ids=["in a category", "in none"])
 async def test_the_owners_own_torrent_stays_as_it_is_and_the_page_says_so(rig, category):
     """The settle moved it into the library and renamed it there."""
@@ -362,6 +374,28 @@ async def test_a_merge_of_two_cards_that_both_have_it_keeps_where_it_is(rig, edi
     assert await rig.status(other) == ("conflict", None, "shared")
     [row] = [t for t in await rig.torrents() if t.bangumi_id == loser]
     assert await rig.status(row.id) == DONE and row.downloaded and (await rig.torrent(other)).downloaded
+
+
+async def test_an_undo_gives_a_torrent_whose_file_is_gone_back_to_the_card_that_named_it(rig):
+    """The merge gave the kept row the word that the file is gone, and the
+    undo left it there: once put back, the file went to the wrong show."""
+    loser, winner, _, other = await both_have_it(rig)
+    [named] = [t for t in await rig.torrents() if t.bangumi_id == loser]
+    there = dict(rig.client.disk)
+    await rig.lose(named.id)
+    async with rig.maker() as s:
+        assert (await bangumi_api.retrigger_rename(loser, session=s)).status_code == 200
+    await ticks(rig)
+    assert await rig.status(named.id) == ("conflict", None, "file_gone")
+
+    async with rig.maker() as s:
+        history = await merge_and_commit(s, winner_id=winner, loser_id=loser, merge_reason="test", merged_by="owner")
+        await undo_and_commit(s, history_id=history.id, undone_by="owner")
+    rig.client.disk |= there
+    await ticks(rig)
+
+    assert rig.disk() == {"Alias/Season 1/Alias S01E01.mkv": "v1"}
+    assert await rig.status(other) == ("conflict", None, "shared")
 
 
 async def test_a_card_deleted_leaves_the_other_one_where_the_torrent_is(rig):

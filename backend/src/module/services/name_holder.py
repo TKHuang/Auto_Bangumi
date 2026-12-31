@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -397,7 +397,7 @@ class NameHolders:
             update(EpisodeSlot)
             .where(EpisodeSlot.id == slot_id, EpisodeSlot.active_member_id.is_(None), EpisodeSlot.op_id.is_(None))
             .values(active_member_id=member.id,
-                    lineage_member_id=func.coalesce(EpisodeSlot.lineage_member_id, member.id),
+                    lineage_member_id=member.id,
                     version=EpisodeSlot.version + 1, updated_at=now)
             .execution_options(synchronize_session=False))
         if active.rowcount != 1:
