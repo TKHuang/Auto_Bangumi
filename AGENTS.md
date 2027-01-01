@@ -2,6 +2,8 @@
 
 AutoBangumi subscribes to anime RSS feeds (mostly Mikan Project), downloads the torrents through qBittorrent or PikPak, renames the files to `Title S01E01` names for media libraries, and has a Vue WebUI (`webui/`) on a FastAPI backend (`backend/`).
 
+This is the owner's own version and does not follow the official AutoBangumi it was forked from: do not weigh compatibility with the official project, and leave its `.github/workflows` alone.
+
 ## Commands
 
 - Backend, from `backend/`: `uv run python -m pytest src/tests -q` (about 12 min) and `uv run ruff check src`.
